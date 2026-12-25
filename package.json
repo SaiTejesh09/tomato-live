@@ -1,0 +1,37 @@
+{
+  "name": "tomato-live",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.14"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/src/main.js",
+    "dev": "tsx src/main.ts",
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts",
+    "simulate": "tsx scripts/simulate.ts",
+    "admin": "tsx scripts/admin.ts",
+    "check": "tsc --noEmit",
+    "demo": "tsx scripts/demo.ts"
+  },
+  "dependencies": {
+    "@fastify/jwt": "^10.2.10",
+    "@fastify/rate-limit": "^10.3.0",
+    "@fastify/swagger": "^9.10.0",
+    "@fastify/swagger-ui": "^6.1.5",
+    "@fastify/type-provider-typebox": "^5.2.0",
+    "@sinclair/typebox": "^0.34.52",
+    "fastify": "^5.12.10",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "embedded-postgres": "17.12.0-beta.19",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}

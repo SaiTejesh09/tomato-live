@@ -1,0 +1,30 @@
+# Isolated evaluator deployment. Replace the mock secret and turn off
+# ENABLE_EVAL before connecting any real users or orders.
+services:
+  - type: web
+    name: tomato-live
+    runtime: docker
+    region: singapore
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tomato-live-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: WEBHOOK_SECRET
+        value: whsec_aiopen_r2_test
+      - key: ENABLE_EVAL
+        value: "true"
+      - key: DISPATCH_WORKERS
+        value: "4"
+      - key: PG_POOL_SIZE
+        value: "12"
+databases:
+  - name: tomato-live-db
+    region: singapore
+    plan: free
+    postgresMajorVersion: "17"
+    ipAllowList: []

@@ -1,0 +1,121 @@
+import Fastify from 'fastify';
+import jwt from '@fastify/jwt';
+import rateLimit from '@fastify/rate-limit';
+import swagger from '@fastify/swagger';
+import swaggerUI from '@fastify/swagger-ui';
+import { actors } from './actors.js';
+import { orders } from './orders.js';
+import { riders } from './riders.js';
+import { support } from './support.js';
+import { payments } from './payments.js';
+import { tracking } from './tracking.js';
+import { database, migrate } from './db.js';
+import { startWorkers } from './dispatch.js';
+import { ApiError, errorSchema } from './contracts.js';
+import type { Config } from './config.js';
+
+export async function build(cfg: Config) {
+  const app = Fastify({
+    logger:
+      cfg.logging === 'silent'
+        ? false
+        : { level: cfg.logging, redact: ['req.headers.authorization', 'req.headers.x-signature'] },
+    bodyLimit: 65536,
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
+    requestTimeout: 15000,
+  });
+  const db = database(cfg);
+  app.addHook('onClose', async () => db.end());
+  app.setErrorHandler((error, req, reply) => {
+    const err = error as Error & { statusCode?: number; validation?: unknown };
+    const code = err.statusCode && err.statusCode >= 400 && err.statusCode <= 599 ? err.statusCode : 500;
+    if (code >= 500) req.log.error({ err }, 'Request failed');
+    const message = code >= 500 ? 'Internal server error' : err.message;
+    const name =
+      err instanceof ApiError
+        ? err.code
+        : code === 429
+          ? 'RATE_LIMITED'
+          : code >= 500
+            ? 'INTERNAL'
+            : 'INVALID_REQUEST';
+    reply.code(code).send({ error: { code: name, message } });
+  });
+  app.setNotFoundHandler((_, reply) =>
+    reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'Unknown route' } }),
+  );
+  try {
+    await migrate(db);
+    await app.register(jwt, {
+      secret: cfg.jwt,
+      sign: { expiresIn: '12h', iss: 'tomato-live', algorithm: 'HS256' },
+      verify: { allowedIss: 'tomato-live', algorithms: ['HS256'] },
+    });
+    await app.register(swagger, {
+      openapi: {
+        openapi: '3.0.3',
+        info: {
+          title: 'Tomato Live',
+          version: '1.0.0',
+          description:
+            'Dispatch, delivery tracking and payment events. Use a seeded actor token in Authorize.',
+        },
+        components: {
+          securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+        },
+      },
+    });
+    await app.register(swaggerUI, {
+      routePrefix: '/docs',
+      staticCSP: true,
+      uiConfig: { docExpansion: 'list', deepLinking: true },
+    });
+    app.get('/', { schema: { hide: true } }, async (_, reply) => reply.redirect('/docs'));
+    app.get('/health', { schema: { tags: ['Service'] } }, async () => {
+      await db.query('SELECT 1');
+      return { ok: true };
+    });
+    app.addHook('onRequest', async (req) => {
+      if (req.routeOptions.schema?.security) {
+        try {
+          await req.jwtVerify();
+        } catch {
+          throw new ApiError(401, 'UNAUTHORIZED', 'Valid bearer token required');
+        }
+      }
+    });
+    await app.register(rateLimit, {
+      max: cfg.rateLimit,
+      timeWindow: 60000,
+      hook: 'onRequest',
+      keyGenerator: (req) => req.user?.sub ?? req.ip,
+      errorResponseBuilder: () => new ApiError(429, 'RATE_LIMITED', 'Too many requests'),
+    });
+    app.addHook('onRoute', (opts) => {
+      if (opts.schema && opts.url.startsWith('/api/'))
+        opts.schema.response = {
+          ...(opts.schema.response as object),
+          '4xx': errorSchema,
+          '5xx': errorSchema,
+        };
+    });
+    if (cfg.evalMode) actors(app, db);
+    orders(app, db);
+    riders(app, db);
+    payments(app, db, cfg.secret);
+    support(app, db);
+    await tracking(app, db, cfg.database);
+    let stop: (() => Promise<void>) | undefined;
+    app.addHook('onReady', async () => {
+      stop = startWorkers(db, cfg.radius, cfg.workers, app.log);
+    });
+    app.addHook('preClose', async () => {
+      await stop?.();
+    });
+    await app.ready();
+    return { app, db };
+  } catch (err) {
+    await app.close().catch(() => {});
+    throw err;
+  }
+}

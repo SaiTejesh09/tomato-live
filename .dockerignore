@@ -1,0 +1,8 @@
+*
+!src
+!src/**
+!db
+!db/**
+!package.json
+!package-lock.json
+!tsconfig.json

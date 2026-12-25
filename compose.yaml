@@ -1,0 +1,34 @@
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_DB: tomato
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-tomato-local-only}
+    volumes:
+      - tomato_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://tomato:${DB_PASSWORD:-tomato-local-only}@db:5432/tomato
+      JWT_SECRET: ${JWT_SECRET:-local-only-signing-secret-change-before-hosting}
+      ENABLE_EVAL: ${ENABLE_EVAL:-true}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      DISPATCH_WORKERS: ${DISPATCH_WORKERS:-4}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+volumes:
+  tomato_pg:
