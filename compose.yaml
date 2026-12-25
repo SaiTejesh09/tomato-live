@@ -18,6 +18,8 @@ services:
       DATABASE_URL: postgresql://tomato:${DB_PASSWORD:-tomato-local-only}@db:5432/tomato
       JWT_SECRET: ${JWT_SECRET:-local-only-signing-secret-change-before-hosting}
       ENABLE_EVAL: ${ENABLE_EVAL:-true}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-whsec_aiopen_r2_test}
       DISPATCH_WORKERS: ${DISPATCH_WORKERS:-4}
     ports:

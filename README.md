@@ -1,5 +1,9 @@
 # Tomato Live
 
+[Live API documentation](https://tomato-live-xjp1.onrender.com/docs) · [Health](https://tomato-live-xjp1.onrender.com/health) · [OpenAPI JSON](https://tomato-live-xjp1.onrender.com/docs/json)
+
+This public evaluation service is for synthetic orders only. Allow for a cold start on the free instance.
+
 An order dispatch and tracking API built with TypeScript, Fastify and PostgreSQL 17. One service runs the HTTP API, independent queue consumers, and an SSE gateway. PostgreSQL is the source of truth for payment events, orders, positions, jobs, and rider reservations.
 
 [Deploy on Render](https://render.com/deploy?repo=https://github.com/SaiTejesh09/tomato-live) · [OpenAPI locally](http://localhost:3000/docs) · [Integration tests](test/api.test.ts) · [Database invariants](db/001.sql)
@@ -112,7 +116,11 @@ PostgreSQL NOTIFY carries only affected order IDs. Each API process maintains on
 
 The ETA uses 1.25 times great-circle distance, 20 km/h travel speed, 90 seconds per pickup and 30 seconds per dropoff. The route planner searches all feasible pickup-before-dropoff sequences for up to two orders and uses a greedy heuristic for larger loads. It accounts for the rider's other stops. A missing or stale position gives a null ETA until a fresh ping arrives. These estimates do not use road or traffic feeds.
 
-`POST /api/support/ask` accepts `{"order_id":"…","question":"Where is my order?"}` or `{"order_id":"…","question":"Why is it late?"}`. Only customers and admins can ask. Without an ID, the customer must have exactly one order. A local multinomial Naive Bayes classifier chooses the intent. Explicit read-only tools fetch the authorized snapshot, classify delay evidence and optionally expose the rider's latest position. The response includes the tool trace, status, ETA, answer and `delay_reason`. Status comes exclusively from the database. No external model key is needed.
+`POST /api/support/ask` accepts `{"order_id":"…","question":"Where is my order?"}` or `{"order_id":"…","question":"Why is it late?"}`. Only customers and admins can ask. Without an ID the customer must have exactly one order.
+
+With `GEMINI_API_KEY` set, Gemini function calling chooses between `trackOrder` and `explainDelay`. Only allowlisted delivery keywords go to Gemini. The model receives no token, order ID, address, coordinates, or payment data. Both tools are read-only and accept no model-supplied parameters. After inference the server refreshes the authorized snapshot. The answer is rendered from current database facts, including status, delay evidence and ETA. Only tool choices are cached, for five minutes. The response includes `provider`, `intent`, `tools` and `delay_reason`.
+
+If the key is missing, the provider times out, quota is exhausted, or the tool call is invalid, a local multinomial Naive Bayes classifier selects the same tools. Configure the key in the service environment, never in source control. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`.
 
 `GET /api/admin/delays` lists the 100 oldest active orders by time in state. Labels distinguish pending payment, restaurant acceptance, preparation over 20 minutes, waiting for a rider, lost signal, pickup wait over 10 minutes and transit over 30 minutes. These are operational indicators. The system cannot infer traffic, kitchen problems or a customer's promised time.
 

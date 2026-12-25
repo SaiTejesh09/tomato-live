@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { ApiError, obj, requireRole, secured, status, uuid, type Actor } from './contracts.js';
 import { snapshot, type Snapshot } from './tracking.js';
+import { createSelector } from './gemini.js';
 
 // Local multinomial naive Bayes intent model. Its only authority is selecting
 // read tools. IDs come from validated parameters and the authenticated caller.
@@ -97,14 +98,21 @@ async function answerWithTools(
   db: Pool,
   actor: Actor,
   orderId: string | undefined,
-  kind: ReturnType<typeof intent>,
+  question: string,
+  select: ReturnType<typeof createSelector>,
 ) {
+  const fallback = intent(question);
   const tools: string[] = [];
   const call = <T>(name: string, run: () => T) => {
     tools.push(name);
     return run();
   };
-  const o = await call('lookupOrder', () => lookupOrder(db, actor, orderId));
+  const authorized = await call('lookupOrder', () => lookupOrder(db, actor, orderId));
+  const { name, provider } = await select(question, fallback);
+  const kind = name === 'explainDelay' ? 'delay' : 'track';
+  // The tool gets a server-authorized ID. Re-read after inference so a concurrent
+  // delivery cannot expose a stale rider position or a superseded status.
+  const o = await call(name, () => snapshot(db, authorized.id, actor));
   const reason = call('delayReason', () => delayReason(o));
   const explanation = kind === 'delay' || !o.online ? ' ' + evidence[reason] : '';
   const location =
@@ -119,6 +127,7 @@ async function answerWithTools(
     status: o.status,
     answer: 'Order status is ' + o.status + '.' + explanation + location + eta,
     intent: kind,
+    provider,
     tools,
     eta_seconds: o.eta,
     delay_reason: reason,
@@ -126,6 +135,11 @@ async function answerWithTools(
 }
 
 export function support(server: FastifyInstance, db: Pool) {
+  const select = createSelector(
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite',
+    server.log,
+  );
   const app = server.withTypeProvider<TypeBoxTypeProvider>();
   const question = T.String({ minLength: 1, maxLength: 500 });
   app.post(
@@ -148,6 +162,7 @@ export function support(server: FastifyInstance, db: Pool) {
             eta_seconds: T.Union([T.Integer(), T.Null()]),
             delay_reason: T.String(),
             intent: T.String(),
+            provider: T.Union([T.Literal('gemini'), T.Literal('local')]),
             tools: T.Array(T.String()),
           }),
         },
@@ -155,8 +170,13 @@ export function support(server: FastifyInstance, db: Pool) {
     },
     async (req) => {
       const actor = requireRole(req, 'customer', 'admin');
-      const kind = intent(req.body.question ?? req.body.message ?? '');
-      return answerWithTools(db, actor, req.body.order_id, kind);
+      return answerWithTools(
+        db,
+        actor,
+        req.body.order_id,
+        req.body.question ?? req.body.message ?? '',
+        select,
+      );
     },
   );
   app.get(
