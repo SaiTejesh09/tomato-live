@@ -4,6 +4,7 @@ import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUI from '@fastify/swagger-ui';
 import { actors } from './actors.js';
+import { dashboard } from './dashboard.js';
 import { orders } from './orders.js';
 import { riders } from './riders.js';
 import { support } from './support.js';
@@ -70,7 +71,8 @@ export async function build(cfg: Config) {
       staticCSP: true,
       uiConfig: { docExpansion: 'list', deepLinking: true },
     });
-    app.get('/', { schema: { hide: true } }, async (_, reply) => reply.redirect('/docs'));
+    if (!cfg.evalMode)
+      app.get('/', { schema: { hide: true } }, async (_, reply) => reply.redirect('/docs'));
     app.get('/health', { schema: { tags: ['Service'] } }, async () => {
       await db.query('SELECT 1');
       return { ok: true };
@@ -100,6 +102,7 @@ export async function build(cfg: Config) {
         };
     });
     if (cfg.evalMode) actors(app, db);
+    if (cfg.evalMode) dashboard(app, db, cfg.secret);
     orders(app, db);
     riders(app, db);
     payments(app, db, cfg.secret);

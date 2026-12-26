@@ -90,9 +90,10 @@ export function orders(server: FastifyInstance, db: Pool) {
           rows: [newOrder],
         } = await c.query<Order>(
           `INSERT INTO orders
-        (customer_id, restaurant_id, idem_key, request_hash, total, items, pickup, dropoff)
-        SELECT a.id, r.id, $3, $4, $5, $6, r.home, coalesce(point($7,$8), a.home)
+        (customer_id, restaurant_id, idem_key, request_hash, total, items, pickup, dropoff, demo_id)
+        SELECT a.id, r.id, $3, $4, $5, $6, r.home, coalesce(point($7,$8), a.home), a.demo_id
         FROM actors a, actors r WHERE a.id=$1 AND a.role='customer' AND r.id=$2 AND r.role='restaurant'
+        AND a.demo_id IS NOT DISTINCT FROM r.demo_id
         ON CONFLICT(customer_id,idem_key) DO NOTHING RETURNING *`,
           [sub, input.restaurant_id, key, hash, total, JSON.stringify(items), dest?.lng, dest?.lat],
         );

@@ -1,12 +1,20 @@
 # Tomato Live
 
-[Live API documentation](https://tomato-live-xjp1.onrender.com/docs) · [Health](https://tomato-live-xjp1.onrender.com/health) · [OpenAPI JSON](https://tomato-live-xjp1.onrender.com/docs/json)
+[Live dispatch dashboard](https://tomato-live-xjp1.onrender.com/) · [API documentation](https://tomato-live-xjp1.onrender.com/docs) · [Health](https://tomato-live-xjp1.onrender.com/health) · [OpenAPI JSON](https://tomato-live-xjp1.onrender.com/docs/json)
 
 This public evaluation service is for synthetic orders only. Allow for a cold start on the free instance.
 
 An order dispatch and tracking API built with TypeScript, Fastify and PostgreSQL 17. One service runs the HTTP API, independent queue consumers, and an SSE gateway. PostgreSQL is the source of truth for payment events, orders, positions, jobs, and rider reservations.
 
 [Deploy on Render](https://render.com/deploy?repo=https://github.com/SaiTejesh09/tomato-live) · [OpenAPI locally](http://localhost:3000/docs) · [Integration tests](test/api.test.ts) · [Database invariants](db/001.sql)
+
+## Try a delivery
+
+Open the [dashboard](https://tomato-live-xjp1.onrender.com/) and select **New order**. Choose a restaurant and destination, place the order and simulate the payment. Accept as the restaurant, mark the food ready and wait for the worker to offer it to a rider. Accept before the countdown ends, then confirm pickup. Close the dialog to follow the rider, or use the chat button to ask about a delay. Use **View details** to mark delivery. Leaving an offer unanswered lets you watch reassignment.
+
+The React dashboard uses an illustrated Bengaluru street map with synthetic coordinates. The selected order subscribes to the authenticated SSE endpoint. While the tab is visible, the simulator sends GPS pings every five seconds. Speed controls affect motion only. A rider waits at each stop for confirmation. Under **Riders**, open the rider with two slots in use to inspect a shared itinerary.
+
+With `ENABLE_EVAL=true`, each new browser session starts with eight riders and ten example orders. Transitions on newly placed orders use the normal role-specific API. The server signs the mock payment and passes it through the webhook verifier. Demo credentials stay in tab session storage and expire after four hours. Each workspace has a separate dispatch pool, excluded from evaluator traffic and ops reports. The profile menu starts a fresh workspace. Without evaluation mode, the demo routes are disabled and the home page opens Swagger.
 
 ## Run it
 
@@ -21,6 +29,7 @@ The demo binds to loopback, enables the evaluator, and starts an isolated Postgr
 
 | Check | Command |
 | --- | --- |
+| Local dashboard | [Dispatch](http://localhost:3000/) |
 | Interactive API and schema | [Swagger UI](http://localhost:3000/docs) and [OpenAPI JSON](http://localhost:3000/docs/json) |
 | Database readiness | `curl http://localhost:3000/health` |
 | Compile strict TypeScript | `npm run build` |
@@ -143,7 +152,11 @@ flowchart LR
 
 **What if an accept arrives after 30 seconds?** The claim evaluates `expires_at > clock_timestamp()` in PostgreSQL after acquiring the order lock. A late request loses even if the worker is down. The job's next run is the exact database expiration time. The worker expires the reservation and tries a fresh rider first. The same rider has a 30-second cooldown after expiry. With no candidates, the job retries with a bounded 0.5 to 2 second backoff. A restart resumes the durable queue.
 
-**How do location writes scale?** Each rider owns one upserted position row, separate from the capacity lock. At 100 riders and five-second pings, steady load is about 20 writes per second. A GiST point index narrows a bounding box, then exact great-circle distance selects the nearest unlocked eligible rider. An indexed timestamp excludes riders silent for 60 seconds. The usual first pass covers 2 km. A miss, a timeout, or ten due jobs immediately selects the full configured radius on the next search. Under contention a locked rider is skipped. Monitor query plans and vacuum behavior as the city grows.
+**How do location writes scale?** Each rider owns one upserted position row, separate from the capacity lock. At 100 riders and five-second pings, steady load is about 20 writes per second. A GiST point index narrows a bounding box, then exact great-circle distance selects the nearest unlocked eligible rider. An indexed timestamp excludes riders silent for 60 seconds. Under contention a locked rider is skipped. Monitor query plans and vacuum behavior as the city grows.
+
+**How is demand handled?** The usual first pass covers 2 km. With ten due jobs in the same dispatch pool within the configured radius, the first pass expands to that full radius (5 km by default). A miss or timeout also triggers a wider retry. The [integration test](test/dashboard.test.ts) checks this with a rider about 3.56 km from pickup.
+
+**How fast is dispatch?** Successful claims include a `Server-Timing` metric named `first-offer`. PostgreSQL measures milliseconds from READY to the first offer, including time waiting for spare capacity. The simulator reports the median and p95 separately from the end-to-end acceptance times, which include HTTP latency and rider polling.
 
 ## Render and operating limits
 

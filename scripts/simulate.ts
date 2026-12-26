@@ -11,6 +11,7 @@ const secret = process.env.WEBHOOK_SECRET ?? 'whsec_aiopen_r2_test';
 const near = { lat: 12.9716, lng: 77.5946 };
 let base = (process.env.BASE_URL ?? 'http://127.0.0.1:3000').replace(/\/$/, '');
 let requests = 0;
+const firstOffers: number[] = [];
 
 async function call(path: string, actor?: Actor, body?: unknown, extra: Record<string, string> = {}) {
   requests++;
@@ -25,12 +26,14 @@ async function call(path: string, actor?: Actor, body?: unknown, extra: Record<s
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) throw Error(path + ' returned ' + res.status + ' ' + (await res.text()).slice(0, 250));
+  const timing = res.headers.get('server-timing')?.match(/first-offer;dur=(\d+)/);
+  if (timing) firstOffers.push(Number(timing[1]));
   return res.json() as Promise<any>;
 }
 async function parallel<T>(items: T[], fn: (item: T, i: number) => Promise<void>) {
   let i = 0;
   await Promise.all(
-    Array.from({ length: Math.min(20, items.length) }, async () => {
+    Array.from({ length: Math.min(24, items.length) }, async () => {
       while (i < items.length) {
         const n = i++;
         await fn(items[n], n);
@@ -69,7 +72,14 @@ async function run() {
     round++;
   }
   await move();
-  let nextPing = Date.now() + 5000;
+  // Movement must not wait on a slow delivery or a full round of offer polling.
+  const controller = new AbortController();
+  async function heartbeat() {
+    while (!controller.signal.aborted) {
+      await sleep(5000, undefined, { signal: controller.signal }).catch(() => {});
+      if (!controller.signal.aborted) await move();
+    }
+  }
   const orders = parallel(customers, async (c, i) => {
     const restaurant = restaurants[i % restaurants.length];
     const o = await call(
@@ -100,10 +110,6 @@ async function run() {
     while (completed.size < count) {
       if (Date.now() - start > 120000)
         throw Error('Exceeded two minutes at ' + completed.size + ' deliveries');
-      if (Date.now() >= nextPing) {
-        nextPing += 5000;
-        await move();
-      }
       const due = [...active.values()].filter((load) => load.due <= Date.now());
       await parallel(due, async ({ id, rider }) => {
         const result = await status(id, rider, 'DELIVERED');
@@ -117,30 +123,40 @@ async function run() {
         const onboard = [...active.values()].filter((load) => load.rider.id === rider.id).length;
         assert.ok(onboard + offers.length <= rider.capacity, 'Capacity violated for ' + rider.id);
         high = Math.max(high, onboard + offers.length);
-        for (const offer of offers) {
-          const id = offer.order_id;
-          if (!ready.has(id)) throw Error('Unexpected order. Use a clean evaluation database.');
-          assert.ok(!assigned.has(id), 'Duplicate assignment for ' + id);
-          assigned.set(id, rider.id);
-          const result = await call(
-            'riders/' + rider.id + '/offers/' + offer.offer_id + '/accept',
-            rider,
-            {},
-          );
-          assert.equal(result.rider_id, rider.id);
-          assert.equal(result.id, id);
-          latency.push(Date.now() - ready.get(id)!);
-          await status(id, rider, 'PICKED_UP');
-          active.set(id, { id, rider, due: Date.now() + 5500 });
-        }
+        await Promise.all(
+          offers.map(async (offer) => {
+            const id = offer.order_id;
+            if (!ready.has(id)) throw Error('Unexpected order. Use a clean evaluation database.');
+            assert.ok(!assigned.has(id), 'Duplicate assignment for ' + id);
+            assigned.set(id, rider.id);
+            const result = await call(
+              'riders/' + rider.id + '/offers/' + offer.offer_id + '/accept',
+              rider,
+              {},
+            );
+            assert.equal(result.rider_id, rider.id);
+            assert.equal(result.id, id);
+            latency.push(Date.now() - ready.get(id)!);
+            await status(id, rider, 'PICKED_UP');
+            active.set(id, { id, rider, due: Date.now() + 5500 });
+          }),
+        );
       });
       await sleep(300);
     }
   }
-  await Promise.all([orders, deliveries()]);
+  try {
+    await Promise.all([
+      Promise.all([orders, deliveries()]).finally(() => controller.abort()),
+      heartbeat(),
+    ]);
+  } finally {
+    controller.abort();
+  }
   assert.equal(assigned.size, count);
   assert.equal(completed.size, count);
   latency.sort((a, b) => a - b);
+  firstOffers.sort((a, b) => a - b);
   console.log(
     JSON.stringify(
       {
@@ -153,6 +169,9 @@ async function run() {
         duplicate_assignments: 0,
         capacity_violations: 0,
         peak_load: high,
+        first_offer_samples: firstOffers.length,
+        ready_to_first_offer_p50_ms: firstOffers[Math.ceil(firstOffers.length * 0.5) - 1],
+        ready_to_first_offer_p95_ms: firstOffers[Math.ceil(firstOffers.length * 0.95) - 1],
         ready_to_accept_p50_ms: latency[Math.ceil(count * 0.5) - 1],
         ready_to_accept_p95_ms: latency[Math.ceil(count * 0.95) - 1],
         elapsed_ms: Date.now() - start,

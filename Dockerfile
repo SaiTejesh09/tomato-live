@@ -3,6 +3,8 @@ WORKDIR /service
 COPY package*.json tsconfig.json ./
 RUN npm ci --ignore-scripts --no-fund --no-audit
 COPY src ./src
+COPY frontend ./frontend
+COPY build.mjs ./
 RUN npm run build
 
 FROM node:22-bookworm-slim

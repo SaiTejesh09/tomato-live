@@ -79,14 +79,16 @@ export function riders(server: FastifyInstance, db: Pool) {
         summary: 'Claim a live reservation',
       },
     },
-    async (req) => {
+    async (req, reply) => {
       const { id, offerId } = req.params;
       ownRider(req, id);
-      return tx(db, async (c) => {
+      const result = await tx(db, async (c) => {
         const {
           rows: [o],
-        } = await c.query<Order>(
-          `SELECT o.* FROM orders o JOIN offers f ON o.id=f.order_id
+        } = await c.query<Order & { first_ms: number }>(
+          `SELECT o.*, (SELECT round(1000*extract(epoch FROM min(prev.created_at)-o.status_at))::float8
+            FROM offers prev WHERE prev.order_id=o.id) AS first_ms
+          FROM orders o JOIN offers f ON o.id=f.order_id
         WHERE f.id=$1 AND f.rider_id=$2 FOR UPDATE OF o`,
           [offerId, id],
         );
@@ -106,8 +108,11 @@ export function riders(server: FastifyInstance, db: Pool) {
           [o.id, id],
         );
         await c.query('DELETE FROM dispatch_jobs WHERE order_id=$1', [o.id]);
-        return view(assigned);
+        return { order: view(assigned), firstMs: o.first_ms };
       });
+      // Both timestamps come from PostgreSQL, independent of client clock skew.
+      reply.header('Server-Timing', 'first-offer;dur=' + result.firstMs);
+      return result.order;
     },
   );
   app.get(

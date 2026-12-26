@@ -4,6 +4,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "jsx": "react-jsx",
     "esModuleInterop": true,
     "skipLibCheck": true,
     "rootDir": ".",
@@ -13,6 +14,8 @@
   },
   "include": [
     "src/**/*.ts",
+    "frontend/**/*.tsx",
+    "frontend/**/*.ts",
     "scripts/**/*.ts",
     "test/**/*.ts"
   ]

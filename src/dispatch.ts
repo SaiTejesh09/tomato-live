@@ -19,8 +19,7 @@ export async function dispatchOne(db: Pool, maxRadius: number) {
     const {
       rows: [job],
     } = await c.query(`
-      SELECT o.id, o.status, o.rider_id, o.pickup, j.misses,
-        EXISTS (SELECT 1 FROM dispatch_jobs WHERE run_at<=statement_timestamp() OFFSET 9) surge
+      SELECT o.id, o.status, o.rider_id, o.pickup, o.demo_id, j.misses
       FROM dispatch_jobs j
       JOIN orders o ON j.order_id=o.id
       WHERE j.run_at <= statement_timestamp()
@@ -30,15 +29,22 @@ export async function dispatchOne(db: Pool, maxRadius: number) {
       await c.query('DELETE FROM dispatch_jobs WHERE order_id=$1', [job.id]);
       return true;
     }
-    const expired = await c.query(
-      `UPDATE offers SET state='EXPIRED'
-      WHERE order_id=$1 AND state='OPEN' AND expires_at<=clock_timestamp()`,
-      [job.id],
-    );
     const { x, y } = job.pickup;
-    // A compact initial box cuts the common-case index scan. Under pressure,
-    // on timeout or after a miss, avoid the extra round trip for distant riders.
-    const radius = job.surge || job.misses || expired.rowCount ? maxRadius : Math.min(2000, maxRadius);
+    // Release any expired slot and decide how far to search in one round trip.
+    // Stop counting at ten due jobs in this neighborhood and dispatch pool.
+    const {
+      rows: [{ wide }],
+    } = await c.query(
+      `WITH expired AS (
+      UPDATE offers SET state='EXPIRED' WHERE order_id=$1 AND state='OPEN'
+        AND expires_at<=clock_timestamp() RETURNING id)
+      SELECT $2::boolean OR EXISTS(SELECT FROM expired) OR EXISTS(
+        SELECT FROM dispatch_jobs j JOIN orders o ON j.order_id=o.id
+        WHERE j.run_at<=statement_timestamp() AND o.demo_id IS NOT DISTINCT FROM $3::uuid
+          AND meters(o.pickup,point($4,$5))<=$6 LIMIT 1 OFFSET 9) AS wide`,
+      [job.id, Boolean(job.misses || maxRadius <= 2000), job.demo_id, x, y, maxRadius],
+    );
+    const radius = wide ? maxRadius : Math.min(2000, maxRadius);
     const {
       rows: [rider],
     } = await c.query(
@@ -48,12 +54,13 @@ export async function dispatchOne(db: Pool, maxRadius: number) {
       SELECT r.id FROM positions p JOIN riders r ON p.rider_id=r.id
       LEFT JOIN history h ON h.rider_id=r.id
       WHERE p.pos <@ box(point($1,$2),point($3,$4))
+        AND r.demo_id IS NOT DISTINCT FROM $9::uuid
         AND p.seen_at > statement_timestamp() - interval '60 seconds'
         AND r.reserved < r.capacity AND meters(point($5,$6),p.pos) <= $7
         AND (h.last_offer IS NULL OR h.last_offer<=statement_timestamp()-interval '30 seconds')
       ORDER BY h.last_offer ASC NULLS FIRST, meters(point($5,$6),p.pos), r.id
       LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,
-      [...bounds(x, y, radius), x, y, radius, job.id],
+      [...bounds(x, y, radius), x, y, radius, job.id, job.demo_id],
     );
     if (rider) {
       // Never round-trip the deadline through JS (Postgres keeps microseconds).

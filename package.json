@@ -7,7 +7,11 @@
     "node": ">=22.14"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node build.mjs",
+    "predev": "node build.mjs",
+    "pretest": "node build.mjs",
+    "predemo": "node build.mjs",
+    "ui": "node build.mjs",
     "start": "node dist/src/main.js",
     "dev": "tsx src/main.ts",
     "test": "tsx --test --test-concurrency=1 test/*.test.ts",
@@ -27,10 +31,17 @@
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "embedded-postgres": "17.12.0-beta.19",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.96.0",
     "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3"
   }

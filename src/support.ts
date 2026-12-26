@@ -188,7 +188,7 @@ export function support(server: FastifyInstance, db: Pool) {
       coalesce(p.seen_at>statement_timestamp()-interval '60 seconds',false) online,
       floor(extract(epoch from statement_timestamp()-o.status_at))::int age
       FROM orders o LEFT JOIN positions p ON p.rider_id=o.rider_id
-      WHERE o.status NOT IN ('DELIVERED','CANCELLED') ORDER BY o.status_at LIMIT 100`);
+      WHERE o.demo_id IS NULL AND o.status NOT IN ('DELIVERED','CANCELLED') ORDER BY o.status_at LIMIT 100`);
       return {
         orders: rows.map((o) => ({
           order_id: o.id,

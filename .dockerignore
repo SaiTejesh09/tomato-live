@@ -1,6 +1,9 @@
 *
 !src
 !src/**
+!frontend
+!frontend/**
+!build.mjs
 !db
 !db/**
 !package.json
