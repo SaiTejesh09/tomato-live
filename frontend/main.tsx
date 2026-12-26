@@ -965,6 +965,18 @@ function Dashboard() {
                 </span>
                 <b>{eta(order.eta_seconds)}</b>
               </div>
+              {order.eta_basis === 'local_traffic' && (
+                <p className="traffic-note">
+                  ETA includes nearby rider speeds
+                  {order.traffic_adjustment_seconds
+                    ? ' (' +
+                      (order.traffic_adjustment_seconds > 0 ? '+' : '') +
+                      order.traffic_adjustment_seconds +
+                      ' s)'
+                    : ''}
+                  .
+                </p>
+              )}
               {order.expires_at && !order.rider_id && (
                 <OfferClock key={order.offer_id} until={order.expires_at} />
               )}

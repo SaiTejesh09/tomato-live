@@ -1,3 +1,4 @@
+import type { Movement } from './traffic.js';
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -172,13 +173,8 @@ async function workspace(db: Pool, req: FastifyRequest) {
 }
 
 export function dashboard(app: FastifyInstance, db: Pool, secret: string) {
-  const timer = setInterval(() => {
-    void expireDemos(db).catch((err) => app.log.error({ err }, 'Demo cleanup failed'));
-  }, 600000);
-  timer.unref();
-  app.addHook('onClose', async () => {
-    clearInterval(timer);
-  });
+  // Housekeeping runs with real use so an idle database can suspend.
+  let cleanupAfter = 0;
   for (const [path, mime] of Object.entries({
     '/': 'text/html; charset=utf-8',
     '/app.js': 'text/javascript',
@@ -202,6 +198,10 @@ export function dashboard(app: FastifyInstance, db: Pool, secret: string) {
     '/api/demo/session',
     { schema: hidden, config: { rateLimit: { max: 12, timeWindow: 60000 } } },
     async (_, reply) => {
+      if (Date.now() >= cleanupAfter) {
+        cleanupAfter = Date.now() + 600000;
+        void expireDemos(db).catch((err) => app.log.error({ err }, 'Demo cleanup failed'));
+      }
       reply.header('Cache-Control', 'no-store');
       return tx(db, (c) => seed(c, app));
     },
@@ -229,11 +229,12 @@ export function dashboard(app: FastifyInstance, db: Pool, secret: string) {
       pos: Point;
       online: boolean;
       speed_mps: number | null;
+      flow: Movement[];
       reserved: number;
       capacity: number;
     }>(
       `
-      SELECT r.id,p.pos,p.speed_mps,p.seen_at>statement_timestamp()-interval '60 seconds' online,r.reserved,r.capacity
+      SELECT r.id,p.pos,p.speed_mps,nearby_flow(r.id,p.pos) flow,p.seen_at>statement_timestamp()-interval '60 seconds' online,r.reserved,r.capacity
       FROM riders r JOIN positions p ON p.rider_id=r.id WHERE r.demo_id=$1`,
       [id],
     );
@@ -249,19 +250,22 @@ export function dashboard(app: FastifyInstance, db: Pool, secret: string) {
           .filter((o) => o.rider_id === r.id && ['PICKED_UP', 'READY'].includes(o.status))
           .sort((a, b) => a.assigned_at!.getTime() - b.assigned_at!.getTime()),
         r.speed_mps,
+        r.flow,
       ),
     }));
     return {
       riders: fleet,
       orders: all.map((o) => {
         const rider = fleet.find((r) => r.id === o.rider_id);
-        const eta = rider?.online
-          ? rider.stops.find((s) => s.order_id === o.id && s.action === 'dropoff')?.eta_seconds
+        const drop = rider?.online
+          ? rider.stops.find((s) => s.order_id === o.id && s.action === 'dropoff')
           : null;
         return {
           ...view(o),
           delay_reason: delayReason({ ...o, online: rider?.online ?? false }),
-          eta_seconds: eta ?? null,
+          eta_seconds: drop?.eta_seconds ?? null,
+          eta_basis: drop?.eta_basis ?? null,
+          traffic_adjustment_seconds: drop?.traffic_adjustment_seconds ?? 0,
           offer_id: o.offer_id,
           offered_to: o.offered_to,
           expires_at: o.expires_at,

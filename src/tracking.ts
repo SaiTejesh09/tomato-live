@@ -1,3 +1,4 @@
+import type { Movement } from './traffic.js';
 import { Client, type Pool } from 'pg';
 import type { FastifyInstance } from 'fastify';
 import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
@@ -25,8 +26,11 @@ export type Snapshot = Order & {
   online: boolean;
   age: number;
   eta: number | null;
+  eta_basis: string | null;
+  traffic_adjustment_seconds: number;
 };
 type Row = Snapshot & {
+  flow: Movement[];
   trip_id: string;
   trip_status: Order['status'];
   trip_pickup: Point;
@@ -36,7 +40,7 @@ type Row = Snapshot & {
 // Read the whole active batch at one Postgres snapshot. No peer order is serialized.
 export async function snapshot(db: Pool, id: string, actor: Actor): Promise<Snapshot> {
   const { rows } = await db.query<Row>(
-    `SELECT o.*,p.pos,p.seen_at,p.speed_mps,
+    `SELECT o.*,p.pos,p.seen_at,p.speed_mps,nearby_flow(p.rider_id,p.pos) flow,
     greatest(0,ceil(1000*extract(epoch FROM (p.seen_at+interval '60 seconds'-statement_timestamp()))))::integer AS freshness_ms,
     coalesce(p.seen_at>statement_timestamp()-interval '60 seconds',false) AS online,
     floor(extract(epoch from statement_timestamp()-o.status_at))::int age,
@@ -59,13 +63,17 @@ export async function snapshot(db: Pool, id: string, actor: Actor): Promise<Snap
             dropoff: r.trip_dropoff,
           })),
           row.speed_mps,
+          row.flow,
         )
       : [];
-  const eta =
-    row.status === 'DELIVERED'
-      ? 0
-      : (stops.find((s) => s.order_id === id && s.action === 'dropoff')?.eta_seconds ?? null);
-  return { ...row, eta };
+  const drop = stops.find((s) => s.order_id === id && s.action === 'dropoff');
+  const eta = row.status === 'DELIVERED' ? 0 : (drop?.eta_seconds ?? null);
+  return {
+    ...row,
+    eta,
+    eta_basis: drop?.eta_basis ?? null,
+    traffic_adjustment_seconds: drop?.traffic_adjustment_seconds ?? 0,
+  };
 }
 
 function payload(row: Snapshot) {
@@ -73,7 +81,8 @@ function payload(row: Snapshot) {
     ...view(row),
     order_id: row.id,
     eta_seconds: row.eta,
-    eta_basis: row.eta ? (row.speed_mps === null ? 'typical_speed' : 'recent_pings') : null,
+    eta_basis: row.eta_basis,
+    traffic_adjustment_seconds: row.traffic_adjustment_seconds,
     eta: row.eta === null ? null : new Date(Date.now() + row.eta * 1000).toISOString(),
     location: row.online && row.pos ? { ...coordinates(row.pos), seen_at: row.seen_at } : null,
     rider_online: row.online,
@@ -85,12 +94,19 @@ export async function tracking(server: FastifyInstance, db: Pool, url: string) {
   const events = new EventEmitter().setMaxListeners(0);
   const streams = new Set<ServerResponse>();
   let closing = false;
-  let listener: Client;
+  let listener: Client | undefined;
   let retry: NodeJS.Timeout | undefined;
   async function listen() {
-    const client = (listener = new Client({ connectionString: url, connectionTimeoutMillis: 5000 }));
+    if (closing || listener || retry || !streams.size) return;
+    const client = (listener = new Client({
+      connectionString: url,
+      connectionTimeoutMillis: 10000,
+      enableChannelBinding: true,
+    }));
     const reconnect = () => {
       if (closing || retry || listener !== client) return;
+      listener = undefined;
+      if (!streams.size) return;
       retry = setTimeout(() => {
         retry = undefined;
         void listen();
@@ -114,12 +130,11 @@ export async function tracking(server: FastifyInstance, db: Pool, url: string) {
       reconnect();
     }
   }
-  await listen();
   app.addHook('preClose', async () => {
     closing = true;
     clearTimeout(retry);
     for (const stream of streams) stream.end();
-    await listener.end().catch(() => {});
+    await listener?.end().catch(() => {});
   });
 
   app.get(
@@ -132,7 +147,7 @@ export async function tracking(server: FastifyInstance, db: Pool, url: string) {
         produces: ['text/event-stream'],
         summary: 'Stream authorized order snapshots over SSE',
         description:
-          'Events are named tracking. Each includes status, rider_id, location, eta_seconds, eta_basis (recent_pings or typical_speed) and eta (UTC). Reconnect to get the latest committed state.',
+          'Events are named tracking. Each includes status, rider_id, location, eta_seconds, eta_basis (local_traffic, recent_pings or typical_speed), traffic_adjustment_seconds and eta (UTC). Reconnect to get the latest committed state.',
       },
     },
     async (req, reply) => {
@@ -195,8 +210,14 @@ export async function tracking(server: FastifyInstance, db: Pool, url: string) {
         clearInterval(heartbeat);
         clearTimeout(stale);
         streams.delete(out);
+        if (!streams.size && listener) {
+          const unused = listener;
+          listener = undefined;
+          void unused.end().catch(() => {});
+        }
       });
       events.on(id, refresh);
+      void listen();
       await refresh();
     },
   );

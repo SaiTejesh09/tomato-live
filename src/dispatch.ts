@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Pool } from 'pg';
 
@@ -12,22 +11,47 @@ export async function dispatchOne(db: Pool, maxRadius: number): Promise<boolean>
 }
 
 export function startWorkers(db: Pool, radius: number, count: number, log: FastifyBaseLogger) {
-  const controller = new AbortController();
+  // A READY commit wakes the local workers immediately. Keep polling while
+  // there are pending retries, then park the queue until the next commit.
+  let stopped = false;
+  let signal = 0;
+  const waiters = new Set<() => void>();
+  function wake() {
+    signal++;
+    for (const release of waiters) release();
+  }
+  function park(ms: number) {
+    return new Promise<void>((resolve) => {
+      const release = () => {
+        clearTimeout(timer);
+        waiters.delete(release);
+        resolve();
+      };
+      const timer = setTimeout(release, ms);
+      timer.unref();
+      waiters.add(release);
+    });
+  }
   async function loop() {
-    while (!controller.signal.aborted) {
-      let wait = 200;
+    while (!stopped) {
+      const seq = signal;
       try {
         if (await dispatchOne(db, radius)) continue;
+        const { rows } = await db.query('SELECT 1 FROM dispatch_jobs LIMIT 1');
+        if (!stopped && seq === signal) await park(rows.length ? 200 : 3600000);
       } catch (err) {
         log.error({ err }, 'Dispatch transaction rolled back');
-        wait = 1000;
+        if (!stopped) await park(1000);
       }
-      await sleep(wait, undefined, { signal: controller.signal }).catch(() => {});
     }
   }
   const running = Promise.all(Array.from({ length: count }, loop));
-  return async () => {
-    controller.abort();
-    await running;
+  return {
+    wake,
+    stop: async () => {
+      stopped = true;
+      wake();
+      await running;
+    },
   };
 }

@@ -50,7 +50,7 @@ function price(input: OrderInput) {
   return total;
 }
 
-export function orders(server: FastifyInstance, db: Pool) {
+export function orders(server: FastifyInstance, db: Pool, wake: () => void) {
   const app = server.withTypeProvider<TypeBoxTypeProvider>();
   app.post(
     '/api/orders',
@@ -132,7 +132,7 @@ export function orders(server: FastifyInstance, db: Pool) {
     },
     async (req) => {
       const next = req.body.status;
-      return tx(db, async (c) => {
+      const result = await tx(db, async (c) => {
         const o = await getOrder(c, req.params.id, req.user, true);
         const allowed = rules[o.status]?.[next];
         if (!allowed) conflict('Illegal transition from ' + o.status + ' to ' + next);
@@ -155,6 +155,8 @@ export function orders(server: FastifyInstance, db: Pool) {
         }
         return view(updated);
       });
+      if (next === 'READY') wake();
+      return result;
     },
   );
 }

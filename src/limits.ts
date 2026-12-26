@@ -5,15 +5,7 @@ import type { FastifyRateLimitStoreCtor } from '@fastify/rate-limit';
 // Separate override policies (e.g. actor creation) from the global per-user
 // allowance. Use the DB clock to avoid an inconsistent reset across replicas.
 export function sharedLimits(app: FastifyInstance, db: Pool): FastifyRateLimitStoreCtor {
-  const prune = setInterval(() => {
-    void db
-      .query("DELETE FROM request_windows WHERE reset_at<statement_timestamp()-interval '1 minute'")
-      .catch((err) => app.log.warn({ err }, 'Could not prune expired rate limits'));
-  }, 60000);
-  prune.unref();
-  app.addHook('onClose', async () => {
-    clearInterval(prune);
-  });
+  let cleanupAfter = 0;
   return class WindowStore {
     child() {
       return this;
@@ -24,6 +16,12 @@ export function sharedLimits(app: FastifyInstance, db: Pool): FastifyRateLimitSt
       windowMs = 60000,
       max = 600,
     ) {
+      if (Date.now() >= cleanupAfter) {
+        cleanupAfter = Date.now() + 60000;
+        void db
+          .query("DELETE FROM request_windows WHERE reset_at<statement_timestamp()-interval '1 minute'")
+          .catch((err) => app.log.warn({ err }, 'Could not prune expired rate limits'));
+      }
       void db
         .query<{ current: number; ttl: number }>({
           name: 'charge_request',

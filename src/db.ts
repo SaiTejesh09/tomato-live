@@ -6,7 +6,8 @@ export function database(cfg: Config) {
   const db = new Pool({
     connectionString: cfg.database,
     max: cfg.poolSize,
-    connectionTimeoutMillis: 5000,
+    connectionTimeoutMillis: 10000,
+    enableChannelBinding: true,
     statement_timeout: 10000,
     idle_in_transaction_session_timeout: 15000,
   });
@@ -31,7 +32,7 @@ export async function tx<T>(pool: Pool, work: (c: PoolClient) => Promise<T>) {
 
 export async function migrate(db: Pool) {
   const scripts = await Promise.all(
-    ['001', '002', '003', '004'].map((n) => readFile('db/' + n + '.sql', 'utf8')),
+    ['001', '002', '003', '004', '005'].map((n) => readFile('db/' + n + '.sql', 'utf8')),
   );
   await tx(db, async (c) => {
     await c.query('SELECT pg_advisory_xact_lock(4134762)');

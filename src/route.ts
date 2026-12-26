@@ -1,3 +1,4 @@
+import { travelTime, type Movement } from './traffic.js';
 import type { Pool } from 'pg';
 import { coordinates, type Point, type Order } from './contracts.js';
 
@@ -6,6 +7,8 @@ type Stop = {
   action: 'pickup' | 'dropoff';
   location: ReturnType<typeof coordinates>;
   eta_seconds: number;
+  traffic_adjustment_seconds: number;
+  eta_basis: 'local_traffic' | 'recent_pings' | 'typical_speed';
 };
 type Trip = Pick<Order, 'id' | 'pickup' | 'dropoff' | 'status'>;
 const rad = Math.PI / 180;
@@ -18,7 +21,7 @@ function distance(a: Point, b: Point) {
 
 // Search all precedence-respecting routes for two deliveries (at most six).
 // For larger loads keep planning bounded by taking the nearest feasible stop.
-export function plan(origin: Point, trips: Trip[], speedMps?: number | null) {
+export function plan(origin: Point, trips: Trip[], speedMps?: number | null, flow: Movement[] = []) {
   const speed = speedMps ?? 5.56;
   let best: Stop[] = [];
   let minimum = Infinity;
@@ -34,11 +37,12 @@ export function plan(origin: Point, trips: Trip[], speedMps?: number | null) {
       .map((t) => {
         const pickup = t.status === 'READY';
         const to = pickup ? t.pickup : t.dropoff;
-        const seconds = Math.ceil((distance(from, to) * 1.25) / speed) + (pickup ? 90 : 30);
-        return { t, to, pickup, seconds };
+        const travel = travelTime(from, to, distance(from, to), speed, flow);
+        const seconds = travel.seconds + (pickup ? 90 : 30);
+        return { t, to, pickup, seconds, travel };
       })
       .sort((a, b) => a.seconds - b.seconds);
-    for (const { t, to, pickup, seconds } of options) {
+    for (const { t, to, pickup, seconds, travel } of options) {
       const rest = pending.filter((o) => o !== t);
       if (pickup) rest.push({ ...t, status: 'PICKED_UP' });
       visit(to, rest, elapsed + seconds, [
@@ -48,6 +52,13 @@ export function plan(origin: Point, trips: Trip[], speedMps?: number | null) {
           action: pickup ? 'pickup' : 'dropoff',
           location: coordinates(to),
           eta_seconds: elapsed + seconds,
+          traffic_adjustment_seconds: (path.at(-1)?.traffic_adjustment_seconds ?? 0) + travel.adjustment,
+          eta_basis:
+            travel.observed || path.at(-1)?.eta_basis === 'local_traffic'
+              ? 'local_traffic'
+              : speedMps
+                ? 'recent_pings'
+                : 'typical_speed',
         },
       ]);
       if (!exact) break;
@@ -57,11 +68,11 @@ export function plan(origin: Point, trips: Trip[], speedMps?: number | null) {
   return best;
 }
 export async function routeFor(db: Pool, id: string) {
-  const { rows } = await db.query<Trip & { pos: Point; speed_mps: number | null }>(
-    `SELECT o.id,o.pickup,o.dropoff,o.status,p.pos,p.speed_mps
+  const { rows } = await db.query<Trip & { pos: Point; speed_mps: number | null; flow: Movement[] }>(
+    `SELECT o.id,o.pickup,o.dropoff,o.status,p.pos,p.speed_mps,nearby_flow(p.rider_id,p.pos) flow
     FROM orders o JOIN positions p ON p.rider_id=o.rider_id
     WHERE o.rider_id=$1 AND o.status IN ('READY','PICKED_UP') ORDER BY o.assigned_at,o.id`,
     [id],
   );
-  return rows.length ? plan(rows[0].pos, rows, rows[0].speed_mps) : [];
+  return rows.length ? plan(rows[0].pos, rows, rows[0].speed_mps, rows[0].flow) : [];
 }

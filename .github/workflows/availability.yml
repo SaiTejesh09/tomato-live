@@ -1,0 +1,20 @@
+name: Live availability
+on:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency: live-availability
+jobs:
+  check:
+    if: github.repository == 'SaiTejesh09/tomato-live'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify public release and admin startup check
+        run: |
+          curl --fail --silent --show-error --retry 2 --retry-all-errors --max-time 75 \
+            -D headers -o health.json https://tomato-live-xjp1.onrender.com/health
+          jq -e '.ok == true' health.json
+          grep -Eiq '^x-release: [a-f0-9]{40}' headers
+          grep -iq '^x-ops-check: passed' headers

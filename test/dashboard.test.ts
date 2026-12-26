@@ -5,6 +5,9 @@ import { config } from '../src/config.js';
 import { build } from '../src/app.js';
 import { dispatchOne } from '../src/dispatch.js';
 import { migrate } from '../src/db.js';
+import { Pool } from 'pg';
+import { importOnce } from '../src/import.js';
+import { travelTime, type Movement } from '../src/traffic.js';
 
 let server: Awaited<ReturnType<typeof build>>;
 let pg: Awaited<ReturnType<typeof temporaryDB>>;
@@ -243,4 +246,93 @@ test('ten nearby due orders expand the first search from 2 km to 5 km, with capa
   assert.equal((await request('riders/' + r.id + '/offers', r.token)).offers.length, 1);
   await dispatchOne(db, 5000);
   assert.equal((await request('riders/' + r.id + '/offers', r.token)).offers.length, 1);
+});
+
+test('traffic ignores wrong direction and off-route movement, uses a median and can speed up or slow down', () => {
+  const slow: Movement = [0, 0.002, 0, 2],
+    fast: Movement = [0, 0.003, 0, 9];
+  const journey = (...flow: Movement[]) =>
+    travelTime({ x: 0, y: 0 }, { x: 0, y: 0.01 }, 1112, 5.56, flow);
+  assert.equal(
+    journey(slow, slow, [0, 0.003, 0, -2], [0.01, 0.003, 0, 2], [0, 0.014, 0, 2]).observed,
+    false,
+  );
+  assert.ok(journey(slow, fast, slow).adjustment > 0);
+  assert.ok(journey(fast, slow, fast).adjustment < 0);
+});
+
+test('three fresh peers influence only their own workspace and expire in 30 seconds', async () => {
+  const d = await request('demo/session', undefined, {}),
+    other = await request('demo/session', undefined, {});
+  const [r, a, b, c] = d.riders;
+  const board = async () =>
+    (await request('demo/board', d.customer.token)).orders.find((o: any) => o.rider_id === r.id);
+  const o = await board();
+  const ride = (rider: any, offset: number) =>
+    request('riders/' + rider.id + '/location', rider.token, {
+      lat: o.dropoff.lat - offset,
+      lng: o.dropoff.lng,
+    });
+  await ride(r, 0.01);
+  const baseline = await board();
+  const move = async (rider: any) => {
+    await ride(rider, 0.008);
+    await server.db.query(
+      "UPDATE positions SET seen_at=clock_timestamp()-interval '5 seconds' WHERE rider_id=$1",
+      [rider.id],
+    );
+    await ride(rider, 0.0079);
+  };
+  await Promise.all([a, b, other.riders[1]].map(move));
+  assert.equal((await board()).eta_seconds, baseline.eta_seconds);
+  await move(c);
+  const updated = await board();
+  assert.equal(updated.eta_basis, 'local_traffic');
+  assert.ok(updated.traffic_adjustment_seconds > 0);
+  assert.equal(updated.eta_seconds, baseline.eta_seconds + updated.traffic_adjustment_seconds);
+  const route = await request('riders/' + r.id + '/route', r.token);
+  assert.equal(route.stops[0].eta_seconds, updated.eta_seconds);
+  const reply = await request('support/ask', d.customer.token, {
+    order_id: o.id,
+    question: 'Where is my order?',
+  });
+  assert.equal(reply.eta_basis, 'local_traffic');
+  assert.equal(reply.eta_seconds, updated.eta_seconds);
+  await server.db.query(
+    "UPDATE positions SET seen_at=clock_timestamp()-interval '31 seconds' WHERE rider_id=$1",
+    [a.id],
+  );
+  assert.equal((await board()).eta_seconds, baseline.eta_seconds);
+});
+
+test('migration copies real records once, preserves reservations and refuses an occupied target', async () => {
+  const url = new URL(pg.url);
+  await server.db.query('CREATE DATABASE cutover_test');
+  url.pathname = '/cutover_test';
+  const dst = new Pool({ connectionString: url.href });
+  try {
+    await migrate(dst);
+    await dst.query('INSERT INTO demos DEFAULT VALUES');
+    await assert.rejects(importOnce(dst, pg.url), /empty target/);
+    await dst.query('DELETE FROM demos');
+    assert.equal(await importOnce(dst, pg.url), 'verified');
+    assert.equal(await importOnce(dst, undefined), 'verified');
+    const triggers = await dst.query("SELECT tgenabled FROM pg_trigger WHERE tgname='reserve_slot'");
+    assert.equal(triggers.rows[0].tgenabled, 'O');
+    for (const name of [
+      'actors',
+      'demos',
+      'riders',
+      'orders',
+      'payments',
+      'dispatch_jobs',
+      'offers',
+      'positions',
+    ]) {
+      const sql = 'SELECT to_jsonb(t) row FROM ' + name + ' t ORDER BY 1';
+      assert.deepEqual((await dst.query(sql)).rows, (await server.db.query(sql)).rows);
+    }
+  } finally {
+    await dst.end();
+  }
 });

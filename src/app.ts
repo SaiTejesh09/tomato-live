@@ -14,6 +14,7 @@ import { tracking } from './tracking.js';
 import { database, migrate } from './db.js';
 import { startWorkers } from './dispatch.js';
 import { checkOps } from './ops-check.js';
+import { importOnce } from './import.js';
 import { ApiError, errorSchema } from './contracts.js';
 import type { Config } from './config.js';
 
@@ -51,6 +52,7 @@ export async function build(cfg: Config) {
   );
   try {
     await migrate(db);
+    const cutover = cfg.cutover ? await importOnce(db, process.env.DATABASE_URL) : undefined;
     await app.register(jwt, {
       secret: cfg.jwt,
       sign: { expiresIn: '12h', iss: 'tomato-live', algorithm: 'HS256' },
@@ -88,14 +90,19 @@ export async function build(cfg: Config) {
           app.log.error('Authenticated loopback delay report check failed');
         }
       });
-    app.get('/health', { schema: { tags: ['Service'] } }, async (_, reply) => {
-      await db.query('SELECT 1');
-      reply.header('cache-control', 'no-store');
-      if (cfg.evalMode) reply.header('X-Ops-Check', opsCheck);
-      const sha = process.env.RENDER_GIT_COMMIT;
-      if (sha && /^[a-f0-9]{40}$/i.test(sha)) reply.header('X-Release', sha);
-      return { ok: true };
-    });
+    app.get(
+      '/health',
+      { schema: { tags: ['Service'], summary: 'Process health. Add ?db=1 to query PostgreSQL.' } },
+      async (req, reply) => {
+        if ((req.query as { db?: string }).db === '1') await db.query('SELECT 1');
+        reply.header('cache-control', 'no-store');
+        if (cfg.evalMode) reply.header('X-Ops-Check', opsCheck);
+        if (cutover) reply.header('X-Database-Migration', cutover);
+        const sha = process.env.RENDER_GIT_COMMIT;
+        if (sha && /^[a-f0-9]{40}$/i.test(sha)) reply.header('X-Release', sha);
+        return { ok: true };
+      },
+    );
     app.addHook('onRequest', async (req, reply) => {
       if (req.routeOptions.schema?.security) {
         try {
@@ -132,17 +139,17 @@ export async function build(cfg: Config) {
     });
     if (cfg.evalMode) actors(app, db);
     if (cfg.evalMode) dashboard(app, db, cfg.secret);
-    orders(app, db);
+    let workers: ReturnType<typeof startWorkers> | undefined;
+    orders(app, db, () => workers?.wake());
     riders(app, db);
     payments(app, db, cfg.secret);
     support(app, db);
     await tracking(app, db, cfg.database);
-    let stop: (() => Promise<void>) | undefined;
     app.addHook('onReady', async () => {
-      stop = startWorkers(db, cfg.radius, cfg.workers, app.log);
+      workers = startWorkers(db, cfg.radius, cfg.workers, app.log);
     });
     app.addHook('preClose', async () => {
-      await stop?.();
+      await workers?.stop();
     });
     await app.ready();
     return { app, db };

@@ -131,6 +131,8 @@ export function riders(server: FastifyInstance, db: Pool) {
                 action: T.Union([T.Literal('pickup'), T.Literal('dropoff')]),
                 location: geo,
                 eta_seconds: T.Integer(),
+                eta_basis: T.String(),
+                traffic_adjustment_seconds: T.Integer(),
               }),
             ),
           }),

@@ -137,7 +137,17 @@ async function answerWithTools(
   return {
     order_id: o.id,
     status: o.status,
-    answer: stage[o.status] + progress + explanation + location + eta,
+    answer:
+      stage[o.status] +
+      progress +
+      explanation +
+      location +
+      eta +
+      (o.eta_basis === 'local_traffic'
+        ? ' The estimate includes recent speeds of nearby riders going the same way.'
+        : ''),
+    eta_basis: o.eta_basis,
+    traffic_adjustment_seconds: o.traffic_adjustment_seconds,
     intent: kind,
     provider,
     tools,
@@ -172,6 +182,8 @@ export function support(server: FastifyInstance, db: Pool) {
             status,
             answer: T.String(),
             eta_seconds: T.Union([T.Integer(), T.Null()]),
+            eta_basis: T.Union([T.String(), T.Null()]),
+            traffic_adjustment_seconds: T.Integer(),
             delay_reason: T.String(),
             intent: T.String(),
             provider: T.Union([T.Literal('gemini'), T.Literal('local')]),

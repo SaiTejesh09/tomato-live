@@ -7,6 +7,8 @@ export type Order = {
   restaurant_id: string;
   rider_id: string | null;
   eta_seconds: number | null;
+  eta_basis?: string | null;
+  traffic_adjustment_seconds?: number;
   delay_reason: string;
   pickup: Geo;
   dropoff: Geo;

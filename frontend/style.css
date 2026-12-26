@@ -1729,3 +1729,9 @@ select {
     scroll-behavior: auto !important;
   }
 }
+.traffic-note {
+  color: #176451;
+  font-size: 13px;
+  margin: 8px 0;
+  line-height: 1.5;
+}
