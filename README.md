@@ -146,7 +146,7 @@ flowchart LR
   S[Support tools] -->|authorized reads| PG
 ```
 
-**Can two riders take one order?** Workers claim due jobs and orders with `FOR UPDATE SKIP LOCKED`. A partial unique index permits only one OPEN or ASSIGNED offer per order. Accept and cancel lock the same order. The winning claim changes the offer, records the rider and removes the job in one transaction. A competing or repeated claim returns 409.
+**Can two riders take one order?** Workers claim due jobs and orders with `FOR UPDATE SKIP LOCKED`. Each worker calls [dispatch_next](db/003.sql) once per attempt. Selection, expiration, capacity reservation and rescheduling happen in one database transaction, so the worker never holds a row lock across a network round trip. A partial unique index permits only one OPEN or ASSIGNED offer per order. Accept and cancel lock the same order. The winning claim changes the offer, records the rider and removes the job in one transaction. A competing or repeated claim returns 409.
 
 **Can a rider exceed capacity?** The worker locks a free rider row. A database trigger increments the reservation count conditionally, with a check constraint enforcing the capacity bound. OPEN offers already consume slots. Accepting never charges twice. Expiry, cancellation and delivery release the slot in the same transaction that closes the offer. A failed transaction rolls everything back.
 

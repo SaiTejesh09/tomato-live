@@ -76,6 +76,39 @@ test('two isolated workspaces, real mock payment, offer, assignment and route', 
   });
   await request('demo/board', regular.customers[0].token, undefined, 403);
 });
+test('the geographic search crosses the date line and rejects points outside the radius', async () => {
+  const { db } = server;
+  const {
+    customers: [c],
+    restaurants: [s],
+    riders: [east, west],
+  } = await request('eval/actors', undefined, {
+    customers: 1,
+    restaurants: 1,
+    riders: 2,
+    rider_capacity: 1,
+    near: { lat: 20, lng: 179.999 },
+  });
+  // The first point is inside the square bounding box but outside the 2 km circle.
+  await request('riders/' + east.id + '/location', east.token, { lat: 20.017, lng: 179.982 });
+  await request('riders/' + west.id + '/location', west.token, { lat: 20, lng: -179.996 });
+  await db.query(
+    `WITH queued AS (
+    INSERT INTO orders(customer_id,restaurant_id,idem_key,request_hash,total,items,pickup,dropoff,status,paid_at)
+    SELECT $1,$2,gen_random_uuid()::text,'date-line',100,'[]',point(179.999,20),point(179.99,20),'READY',now()
+    FROM generate_series(1,2) RETURNING id)
+    INSERT INTO dispatch_jobs(order_id) SELECT id FROM queued`,
+    [c.id, s.id],
+  );
+  await dispatchOne(db, 2000);
+  await dispatchOne(db, 2000);
+  assert.equal((await request('riders/' + west.id + '/offers', west.token)).offers.length, 1);
+  assert.equal((await request('riders/' + east.id + '/offers', east.token)).offers.length, 0);
+  await db.query(
+    "UPDATE dispatch_jobs SET run_at=now()+interval '1 day' WHERE order_id IN (SELECT id FROM orders WHERE customer_id=$1)",
+    [c.id],
+  );
+});
 test('ten nearby due orders expand the first search from 2 km to 5 km, with capacity enforced', async () => {
   const { db } = server;
   const {
@@ -102,7 +135,10 @@ test('ten nearby due orders expand the first search from 2 km to 5 km, with capa
   await add(1);
   await dispatchOne(db, 5000);
   assert.deepEqual((await request('riders/' + r.id + '/offers', r.token)).offers, []);
-  await db.query("UPDATE dispatch_jobs SET misses=0,run_at=now()-interval '1 second'");
+  await db.query(
+    "UPDATE dispatch_jobs SET misses=0,run_at=now()-interval '1 second' WHERE order_id IN (SELECT id FROM orders WHERE customer_id=$1)",
+    [c.id],
+  );
   await add(9);
   await dispatchOne(db, 5000);
   assert.equal((await request('riders/' + r.id + '/offers', r.token)).offers.length, 1);

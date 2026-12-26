@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+import Fastify, { LogController } from 'fastify';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
@@ -22,6 +22,8 @@ export async function build(cfg: Config) {
         ? false
         : { level: cfg.logging, redact: ['req.headers.authorization', 'req.headers.x-signature'] },
     bodyLimit: 65536,
+    // Keep errors and worker diagnostics without two log lines per GPS ping.
+    logController: new LogController({ disableRequestLogging: true }),
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
     requestTimeout: 15000,
   });
@@ -73,8 +75,10 @@ export async function build(cfg: Config) {
     });
     if (!cfg.evalMode)
       app.get('/', { schema: { hide: true } }, async (_, reply) => reply.redirect('/docs'));
-    app.get('/health', { schema: { tags: ['Service'] } }, async () => {
+    app.get('/health', { schema: { tags: ['Service'] } }, async (_, reply) => {
       await db.query('SELECT 1');
+      const sha = process.env.RENDER_GIT_COMMIT;
+      if (sha && /^[a-f0-9]{40}$/i.test(sha)) reply.header('X-Release', sha);
       return { ok: true };
     });
     app.addHook('onRequest', async (req) => {

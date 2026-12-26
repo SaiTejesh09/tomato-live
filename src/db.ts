@@ -30,7 +30,9 @@ export async function tx<T>(pool: Pool, work: (c: PoolClient) => Promise<T>) {
 }
 
 export async function migrate(db: Pool) {
-  const scripts = await Promise.all(['001', '002'].map((n) => readFile('db/' + n + '.sql', 'utf8')));
+  const scripts = await Promise.all(
+    ['001', '002', '003'].map((n) => readFile('db/' + n + '.sql', 'utf8')),
+  );
   await tx(db, async (c) => {
     await c.query('SELECT pg_advisory_xact_lock(4134762)');
     await c.query('CREATE TABLE IF NOT EXISTS migrations(version int PRIMARY KEY)');
