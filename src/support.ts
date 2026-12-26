@@ -79,6 +79,14 @@ const evidence = {
   LONG_TRANSIT: 'Pickup was recorded over 30 minutes ago. The cause is unknown.',
   NO_CONFIRMED_DELAY: 'The current records do not confirm a delay.',
 };
+const stage = {
+  PLACED: 'Your order has been placed.',
+  ACCEPTED: 'The restaurant has accepted your order.',
+  READY: 'Your order is ready for pickup.',
+  PICKED_UP: 'Your rider has picked up your order.',
+  DELIVERED: 'Your order has been delivered.',
+  CANCELLED: 'Your order was cancelled.',
+};
 async function lookupOrder(db: Pool, actor: Actor, orderId?: string) {
   if (!orderId) {
     if (actor.role !== 'customer') throw new ApiError(400, 'ORDER_REQUIRED', 'Specify an order');
@@ -114,7 +122,10 @@ async function answerWithTools(
   // delivery cannot expose a stale rider position or a superseded status.
   const o = await call(name, () => snapshot(db, authorized.id, actor));
   const reason = call('delayReason', () => delayReason(o));
-  const explanation = kind === 'delay' || !o.online ? ' ' + evidence[reason] : '';
+  const explanation =
+    reason !== 'CLOSED' && (kind === 'delay' || reason !== 'NO_CONFIRMED_DELAY')
+      ? ' ' + evidence[reason]
+      : '';
   const location =
     kind === 'track'
       ? call('riderPosition', () =>
@@ -122,10 +133,11 @@ async function answerWithTools(
         )
       : '';
   const eta = o.eta ? ` Estimated arrival in ${Math.ceil(o.eta / 60)} min.` : '';
+  const progress = o.status === 'READY' && o.rider_id ? ' A rider has accepted the pickup.' : '';
   return {
     order_id: o.id,
     status: o.status,
-    answer: 'Order status is ' + o.status + '.' + explanation + location + eta,
+    answer: stage[o.status] + progress + explanation + location + eta,
     intent: kind,
     provider,
     tools,
@@ -181,7 +193,21 @@ export function support(server: FastifyInstance, db: Pool) {
   );
   app.get(
     '/api/admin/delays',
-    { schema: { ...secured, tags: ['Support'], summary: 'Classify the 100 oldest active orders' } },
+    {
+      schema: {
+        ...secured,
+        tags: ['Support'],
+        summary: 'Classify the 100 oldest active orders',
+        response: {
+          200: obj({
+            orders: T.Array(
+              obj({ order_id: uuid, status, seconds_in_state: T.Integer(), delay_reason: T.String() }),
+              { maxItems: 100 },
+            ),
+          }),
+        },
+      },
+    },
     async (req) => {
       requireRole(req, 'admin');
       const { rows } = await db.query<Facts & { id: string }>(`SELECT o.id,o.status,o.rider_id,o.paid_at,

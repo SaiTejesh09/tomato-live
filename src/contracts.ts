@@ -20,10 +20,10 @@ export const states = ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 
 export const status = T.Union(states.map((s) => T.Literal(s)));
 export type State = (typeof states)[number];
 export type Role = 'rider' | 'customer' | 'restaurant' | 'admin';
-export type Actor = { sub: string; role: Role; exp: number };
+export type Actor = { sub: string; role: Role; exp: number; scope?: 'check:delays' };
 declare module '@fastify/jwt' {
   interface FastifyJWT {
-    payload: { sub: string; role: Role };
+    payload: Omit<Actor, 'exp'>;
     user: Actor;
   }
 }

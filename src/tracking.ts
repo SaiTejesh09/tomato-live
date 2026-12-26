@@ -18,6 +18,8 @@ import {
 import { plan } from './route.js';
 
 export type Snapshot = Order & {
+  speed_mps: number | null;
+  freshness_ms: number | null;
   pos: Point | null;
   seen_at: Date | null;
   online: boolean;
@@ -34,7 +36,8 @@ type Row = Snapshot & {
 // Read the whole active batch at one Postgres snapshot. No peer order is serialized.
 export async function snapshot(db: Pool, id: string, actor: Actor): Promise<Snapshot> {
   const { rows } = await db.query<Row>(
-    `SELECT o.*,p.pos,p.seen_at,
+    `SELECT o.*,p.pos,p.seen_at,p.speed_mps,
+    greatest(0,ceil(1000*extract(epoch FROM (p.seen_at+interval '60 seconds'-statement_timestamp()))))::integer AS freshness_ms,
     coalesce(p.seen_at>statement_timestamp()-interval '60 seconds',false) AS online,
     floor(extract(epoch from statement_timestamp()-o.status_at))::int age,
     t.id trip_id,t.status trip_status,t.pickup trip_pickup,t.dropoff trip_dropoff
@@ -55,6 +58,7 @@ export async function snapshot(db: Pool, id: string, actor: Actor): Promise<Snap
             pickup: r.trip_pickup,
             dropoff: r.trip_dropoff,
           })),
+          row.speed_mps,
         )
       : [];
   const eta =
@@ -69,6 +73,7 @@ function payload(row: Snapshot) {
     ...view(row),
     order_id: row.id,
     eta_seconds: row.eta,
+    eta_basis: row.eta ? (row.speed_mps === null ? 'typical_speed' : 'recent_pings') : null,
     eta: row.eta === null ? null : new Date(Date.now() + row.eta * 1000).toISOString(),
     location: row.online && row.pos ? { ...coordinates(row.pos), seen_at: row.seen_at } : null,
     rider_online: row.online,
@@ -127,7 +132,7 @@ export async function tracking(server: FastifyInstance, db: Pool, url: string) {
         produces: ['text/event-stream'],
         summary: 'Stream authorized order snapshots over SSE',
         description:
-          'Events are named tracking. Each includes status, rider_id, location, eta_seconds and eta (UTC). Reconnect to get the latest committed state.',
+          'Events are named tracking. Each includes status, rider_id, location, eta_seconds, eta_basis (recent_pings or typical_speed) and eta (UTC). Reconnect to get the latest committed state.',
       },
     },
     async (req, reply) => {
@@ -144,6 +149,7 @@ export async function tracking(server: FastifyInstance, db: Pool, url: string) {
       });
       out.write('retry: 1500\n\n');
       streams.add(out);
+      let stale: NodeJS.Timeout | undefined;
       let busy = false,
         dirty = false,
         closed = false;
@@ -164,6 +170,11 @@ export async function tracking(server: FastifyInstance, db: Pool, url: string) {
             }
             const row = await snapshot(db, id, actor);
             if (closed) return;
+            // Recheck at the 60-second deadline even when no ping or status
+            // notification arrives. Database time is the source of truth.
+            clearTimeout(stale);
+            if (row.online && row.freshness_ms)
+              stale = setTimeout(refresh, Math.max(1, row.freshness_ms));
             out.write('event: tracking\ndata: ' + JSON.stringify(payload(row)) + '\n\n');
             if (['DELIVERED', 'CANCELLED'].includes(row.status)) {
               out.end();
@@ -182,6 +193,7 @@ export async function tracking(server: FastifyInstance, db: Pool, url: string) {
         closed = true;
         events.off(id, refresh);
         clearInterval(heartbeat);
+        clearTimeout(stale);
         streams.delete(out);
       });
       events.on(id, refresh);

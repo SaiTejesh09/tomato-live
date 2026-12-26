@@ -1,6 +1,7 @@
 import Fastify, { LogController } from 'fastify';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
+import { sharedLimits } from './limits.js';
 import swagger from '@fastify/swagger';
 import swaggerUI from '@fastify/swagger-ui';
 import { actors } from './actors.js';
@@ -12,6 +13,7 @@ import { payments } from './payments.js';
 import { tracking } from './tracking.js';
 import { database, migrate } from './db.js';
 import { startWorkers } from './dispatch.js';
+import { checkOps } from './ops-check.js';
 import { ApiError, errorSchema } from './contracts.js';
 import type { Config } from './config.js';
 
@@ -75,26 +77,49 @@ export async function build(cfg: Config) {
     });
     if (!cfg.evalMode)
       app.get('/', { schema: { hide: true } }, async (_, reply) => reply.redirect('/docs'));
+    let opsCheck = 'pending';
+    if (cfg.evalMode)
+      app.addHook('onListen', async () => {
+        try {
+          await checkOps(app);
+          opsCheck = 'passed';
+        } catch {
+          opsCheck = 'failed';
+          app.log.error('Authenticated loopback delay report check failed');
+        }
+      });
     app.get('/health', { schema: { tags: ['Service'] } }, async (_, reply) => {
       await db.query('SELECT 1');
+      reply.header('cache-control', 'no-store');
+      if (cfg.evalMode) reply.header('X-Ops-Check', opsCheck);
       const sha = process.env.RENDER_GIT_COMMIT;
       if (sha && /^[a-f0-9]{40}$/i.test(sha)) reply.header('X-Release', sha);
       return { ok: true };
     });
-    app.addHook('onRequest', async (req) => {
+    app.addHook('onRequest', async (req, reply) => {
       if (req.routeOptions.schema?.security) {
         try {
           await req.jwtVerify();
         } catch {
           throw new ApiError(401, 'UNAUTHORIZED', 'Valid bearer token required');
         }
+        if (
+          req.user.scope === 'check:delays' &&
+          (req.method !== 'GET' || req.routeOptions.url !== '/api/admin/delays')
+        )
+          throw new ApiError(403, 'FORBIDDEN', 'Read-only check token');
+        reply.header('Cache-Control', 'private, no-store');
       }
     });
     await app.register(rateLimit, {
+      store: sharedLimits(app, db),
       max: cfg.rateLimit,
       timeWindow: 60000,
       hook: 'onRequest',
-      keyGenerator: (req) => req.user?.sub ?? req.ip,
+      keyGenerator: (req) => {
+        const policy = req.routeOptions.config.rateLimit ? req.routeOptions.url : 'general';
+        return policy + ':' + (req.user?.sub ? 'actor:' + req.user.sub : 'ip:' + req.ip);
+      },
       errorResponseBuilder: () => new ApiError(429, 'RATE_LIMITED', 'Too many requests'),
     });
     app.addHook('onRoute', (opts) => {

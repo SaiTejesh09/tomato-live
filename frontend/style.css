@@ -586,6 +586,13 @@ input::placeholder {
 .order .info small {
   font-size: 12.5px;
 }
+.statuscol .reason {
+  color: #a75317;
+  font-size: 12px;
+}
+.reason::first-letter {
+  text-transform: uppercase;
+}
 .statuscol {
   align-items: flex-end;
   gap: 6px;

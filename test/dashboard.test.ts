@@ -76,6 +76,105 @@ test('two isolated workspaces, real mock payment, offer, assignment and route', 
   });
   await request('demo/board', regular.customers[0].token, undefined, 403);
 });
+test('parallel requests to two replicas share exactly one window, then recover', async () => {
+  const opts = {
+    ...config(),
+    jwt: 'replica-test-key-for-disposable-db-only',
+    evalMode: false,
+    workers: 0,
+    logging: 'silent',
+    rateLimit: 10,
+  };
+  const a = await build(opts),
+    b = await build(opts);
+  try {
+    const demo = await request('demo/session', undefined, {});
+    const board = await request('demo/board', demo.customer.token);
+    const sub = demo.customer.id;
+    const authorization = 'Bearer ' + a.app.jwt.sign({ sub, role: 'customer' });
+    const get = (instance: typeof a) =>
+      instance.app.inject({ url: '/api/orders/' + board.orders[0].id, headers: { authorization } });
+    const batch = await Promise.all(Array.from({ length: 18 }, (_, i) => get(i % 2 ? a : b)));
+    assert.equal(batch.filter((r) => r.statusCode === 200).length, 10);
+    const blocked = batch.filter((r) => r.statusCode === 429);
+    assert.equal(blocked.length, 8);
+    assert.ok(blocked.every((r) => Number(r.headers['retry-after']) > 0));
+    await server.db.query(
+      "UPDATE request_windows SET reset_at=now()-interval '1 second' WHERE bucket LIKE $1",
+      ['%:' + sub],
+    );
+    assert.equal((await get(b)).statusCode, 200);
+  } finally {
+    await Promise.all([a.app.close(), b.app.close()]);
+  }
+});
+
+test('rolling GPS speed affects all route views, ignores jumps and resets after a gap', async () => {
+  const d = await request('demo/session', undefined, {});
+  const rider = d.riders[0],
+    base = 'riders/' + rider.id;
+  const board = () => request('demo/board', d.customer.token);
+  const first = await board();
+  const old = first.orders.find((o: any) => o.rider_id === rider.id);
+  const pos = first.riders.find((r: any) => r.id === rider.id).location;
+  const rewind = (seconds: number) =>
+    server.db.query(
+      "UPDATE positions SET seen_at=clock_timestamp()-$2*interval '1 second' WHERE rider_id=$1",
+      [rider.id, seconds],
+    );
+  const speed = async () =>
+    (await server.db.query('SELECT speed_mps FROM positions WHERE rider_id=$1', [rider.id])).rows[0]
+      .speed_mps;
+  await rewind(5);
+  await request(base + '/location', rider.token, pos);
+  const slow = await speed();
+  assert.ok(slow > 2.5 && slow < 5.56);
+  const o = (await board()).orders.find((x: any) => x.id === old.id);
+  assert.ok(o.eta_seconds > old.eta_seconds);
+  assert.equal((await request(base + '/route', rider.token)).stops[0].eta_seconds, o.eta_seconds);
+  const reply = await request('support/ask', d.customer.token, {
+    order_id: o.id,
+    question: 'Where is my order?',
+  });
+  assert.equal(reply.eta_seconds, o.eta_seconds);
+  await rewind(5);
+  await request(base + '/location', rider.token, { ...pos, lat: pos.lat + 0.2 });
+  assert.equal(await speed(), slow);
+  await rewind(61);
+  await request(base + '/location', rider.token, pos);
+  assert.equal(await speed(), null);
+});
+
+test('two due jobs expand the search when no local rider slots are available', async () => {
+  const { db } = server;
+  const {
+    customers: [c],
+    restaurants: [s],
+    riders: [r],
+  } = await request('eval/actors', undefined, {
+    customers: 1,
+    restaurants: 1,
+    riders: 1,
+    rider_capacity: 1,
+    near: { lat: 18, lng: 73 },
+  });
+  await request('riders/' + r.id + '/location', r.token, { lat: 18.032, lng: 73 });
+  await db.query(
+    `WITH queued AS (
+    INSERT INTO orders(customer_id,restaurant_id,idem_key,request_hash,total,items,pickup,dropoff,status,paid_at)
+    SELECT $1,$2,gen_random_uuid()::text,'demand',100,'[]',point(73,18),point(73,18.01),'READY',now()
+    FROM generate_series(1,2) RETURNING id)
+    INSERT INTO dispatch_jobs(order_id) SELECT id FROM queued`,
+    [c.id, s.id],
+  );
+  await dispatchOne(db, 5000);
+  assert.equal((await request('riders/' + r.id + '/offers', r.token)).offers.length, 1);
+  await db.query(
+    "UPDATE dispatch_jobs SET run_at=now()+interval '1 day' WHERE order_id IN (SELECT id FROM orders WHERE customer_id=$1)",
+    [c.id],
+  );
+});
+
 test('the geographic search crosses the date line and rejects points outside the radius', async () => {
   const { db } = server;
   const {

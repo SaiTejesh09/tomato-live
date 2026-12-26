@@ -765,7 +765,7 @@ function Dashboard() {
         {tab === 2 && (
           <section className="sheet">
             <div className="flex between">
-              <h2>Latest order updates</h2>
+              <h2>Order updates and delays</h2>
               <button className="filter" onClick={() => task(() => refresh())}>
                 <RefreshCw size={15} />
                 Refresh
@@ -782,7 +782,14 @@ function Dashboard() {
                       {code(o)} · {rupees(o)} · {o.paid ? 'Paid' : 'Unpaid'}
                     </small>
                   </span>
-                  <Status o={o} />
+                  <span className="statuscol">
+                    <Status o={o} />
+                    {o.delay_reason && !terminal(o) && o.delay_reason !== 'NO_CONFIRMED_DELAY' && (
+                      <small className="reason">
+                        {o.delay_reason.replaceAll('_', ' ').toLowerCase()}
+                      </small>
+                    )}
+                  </span>
                   <small>{time(o.status_at)} IST</small>
                   <ChevronRight size={17} />
                 </button>

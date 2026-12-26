@@ -3,7 +3,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Pool } from 'pg';
 
 // One autocommitted statement per attempt, even on an empty queue.
-// The atomic claim and reservation logic is defined in db/003.sql.
+// The current atomic claim and reservation logic is defined in db/004.sql.
 export async function dispatchOne(db: Pool, maxRadius: number): Promise<boolean> {
   const { rows } = await db.query<{ worked: boolean }>('SELECT dispatch_next($1) AS worked', [
     maxRadius,

@@ -39,7 +39,7 @@ export function riders(server: FastifyInstance, db: Pool) {
       await db.query(
         `WITH ping AS (
       INSERT INTO positions(rider_id,pos) VALUES($1,point($2,$3))
-      ON CONFLICT(rider_id) DO UPDATE SET pos=excluded.pos,seen_at=clock_timestamp()
+      ON CONFLICT(rider_id) DO UPDATE SET pos=excluded.pos
       RETURNING rider_id)
       SELECT pg_notify('tracking',o.id::text) FROM orders o JOIN ping ON ping.rider_id=o.rider_id
       WHERE status IN ('READY','PICKED_UP')`,

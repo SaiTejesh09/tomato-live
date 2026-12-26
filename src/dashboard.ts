@@ -17,6 +17,7 @@ import {
   type Role,
 } from './contracts.js';
 import { plan } from './route.js';
+import { delayReason } from './support.js';
 
 // Synthetic street coordinates fit the fixed Bengaluru demonstration map.
 const stores = [
@@ -209,10 +210,16 @@ export function dashboard(app: FastifyInstance, db: Pool, secret: string) {
     const id = await workspace(db, req);
     reply.header('Cache-Control', 'no-store');
     const { rows: all } = await db.query<
-      Order & { offer_id: string | null; offered_to: string | null; expires_at: Date | null }
+      Order & {
+        offer_id: string | null;
+        offered_to: string | null;
+        expires_at: Date | null;
+        age: number;
+      }
     >(
       `
-      SELECT o.*,f.id AS offer_id,f.rider_id AS offered_to,f.expires_at
+      SELECT o.*,f.id AS offer_id,f.rider_id AS offered_to,f.expires_at,
+        floor(extract(epoch from statement_timestamp()-o.status_at))::int AS age
       FROM orders o LEFT JOIN offers f ON f.order_id=o.id AND f.state='OPEN' AND f.expires_at>statement_timestamp()
       WHERE o.demo_id=$1 ORDER BY o.created_at DESC LIMIT 100`,
       [id],
@@ -221,11 +228,12 @@ export function dashboard(app: FastifyInstance, db: Pool, secret: string) {
       id: string;
       pos: Point;
       online: boolean;
+      speed_mps: number | null;
       reserved: number;
       capacity: number;
     }>(
       `
-      SELECT r.id,p.pos,p.seen_at>statement_timestamp()-interval '60 seconds' online,r.reserved,r.capacity
+      SELECT r.id,p.pos,p.speed_mps,p.seen_at>statement_timestamp()-interval '60 seconds' online,r.reserved,r.capacity
       FROM riders r JOIN positions p ON p.rider_id=r.id WHERE r.demo_id=$1`,
       [id],
     );
@@ -240,6 +248,7 @@ export function dashboard(app: FastifyInstance, db: Pool, secret: string) {
         all
           .filter((o) => o.rider_id === r.id && ['PICKED_UP', 'READY'].includes(o.status))
           .sort((a, b) => a.assigned_at!.getTime() - b.assigned_at!.getTime()),
+        r.speed_mps,
       ),
     }));
     return {
@@ -251,6 +260,7 @@ export function dashboard(app: FastifyInstance, db: Pool, secret: string) {
           : null;
         return {
           ...view(o),
+          delay_reason: delayReason({ ...o, online: rider?.online ?? false }),
           eta_seconds: eta ?? null,
           offer_id: o.offer_id,
           offered_to: o.offered_to,

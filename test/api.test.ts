@@ -337,6 +337,34 @@ test('live SSE snapshots, moving ETA, grounded support and terminal privacy', as
   }
 });
 
+test('an internal ops probe checks the real HTTP route but cannot read individual orders', async () => {
+  const current = await fetch(url + '/health');
+  assert.equal(current.headers.get('x-ops-check'), 'passed');
+  const token = server.app.jwt.sign(
+    { sub: randomUUID(), role: 'admin', scope: 'check:delays' },
+    { expiresIn: '15s' },
+  );
+  const headers = { authorization: 'Bearer ' + token };
+  const result = await server.app.inject({ url: '/api/admin/delays', headers });
+  assert.equal(result.statusCode, 200);
+  assert.ok(Array.isArray(result.json().orders));
+  const o = '/api/orders/' + randomUUID();
+  for (const path of [o, o + '/track']) {
+    assert.equal((await server.app.inject({ url: path, headers })).statusCode, 403);
+  }
+  assert.equal(
+    (
+      await server.app.inject({
+        method: 'POST',
+        url: o + '/status',
+        headers,
+        payload: { status: 'CANCELLED' },
+      })
+    ).statusCode,
+    403,
+  );
+});
+
 test('intent selection and a two-order route respect pickup precedence', () => {
   assert.equal(intent('where is my order?'), 'track');
   assert.equal(intent('why is it late?'), 'delay');

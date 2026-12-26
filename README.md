@@ -12,7 +12,7 @@ An order dispatch and tracking API built with TypeScript, Fastify and PostgreSQL
 
 Open the [dashboard](https://tomato-live-xjp1.onrender.com/) and select **New order**. Choose a restaurant and destination, place the order and simulate the payment. Accept as the restaurant, mark the food ready and wait for the worker to offer it to a rider. Accept before the countdown ends, then confirm pickup. Close the dialog to follow the rider, or use the chat button to ask about a delay. Use **View details** to mark delivery. Leaving an offer unanswered lets you watch reassignment.
 
-The React dashboard uses an illustrated Bengaluru street map with synthetic coordinates. The selected order subscribes to the authenticated SSE endpoint. While the tab is visible, the simulator sends GPS pings every five seconds. Speed controls affect motion only. A rider waits at each stop for confirmation. Under **Riders**, open the rider with two slots in use to inspect a shared itinerary.
+The React dashboard uses an illustrated Bengaluru street map with synthetic coordinates. The selected order subscribes to the authenticated SSE endpoint. While the tab is visible, the simulator sends GPS pings every five seconds. Speed controls affect motion only. A rider waits at each stop for confirmation. Under **Riders**, open the rider with two slots in use to inspect a shared itinerary. The **Activity** view shows current delay indicators for this workspace.
 
 With `ENABLE_EVAL=true`, each new browser session starts with eight riders and ten example orders. Transitions on newly placed orders use the normal role-specific API. The server signs the mock payment and passes it through the webhook verifier. Demo credentials stay in tab session storage and expire after four hours. Each workspace has a separate dispatch pool, excluded from evaluator traffic and ops reports. The profile menu starts a fresh workspace. Without evaluation mode, the demo routes are disabled and the home page opens Swagger.
 
@@ -123,7 +123,9 @@ Each SSE event is named `tracking`. Its JSON includes the order, `order_id`, `ri
 
 PostgreSQL NOTIFY carries only affected order IDs. Each API process maintains one LISTEN connection and fans out invalidations to its subscribers. A dropped listener reconnects and refreshes active subscriptions. Snapshot reads coalesce concurrent changes. A slow client is disconnected when its output buffer fills. The gateway reloads active stops at one database snapshot, and serializes only the requested order.
 
-The ETA uses 1.25 times great-circle distance, 20 km/h travel speed, 90 seconds per pickup and 30 seconds per dropoff. The route planner searches all feasible pickup-before-dropoff sequences for up to two orders and uses a greedy heuristic for larger loads. It accounts for the rider's other stops. A missing or stale position gives a null ETA until a fresh ping arrives. These estimates do not use road or traffic feeds.
+The route planner checks every feasible pickup-before-dropoff sequence for up to two orders. For larger loads it takes the nearest feasible stop. Each leg adds 1.25 times great-circle distance divided by estimated travel speed, plus 90 seconds for a pickup or 30 seconds for a dropoff. Tracking, support, the rider route and the dashboard all use this calculation.
+
+The SSE field `eta_basis` starts at `typical_speed` (20 km/h) and switches to `recent_pings` when valid movement is available. A PostgreSQL trigger uses server timestamps to smooth consecutive GPS samples, weighting the newest observation at 25%. Intervals below two seconds and jumps above 20 m/s are ignored. The model caps samples at 2.5–10 m/s to limit noise and resets after a 20-second gap. At 60 seconds the server rechecks the rider and withholds stale coordinates and ETA. This measures observed movement without a traffic feed or stored route history.
 
 `POST /api/support/ask` accepts `{"order_id":"…","question":"Where is my order?"}` or `{"order_id":"…","question":"Why is it late?"}`. Only customers and admins can ask. Without an ID the customer must have exactly one order.
 
@@ -132,6 +134,8 @@ With `GEMINI_API_KEY` set, Gemini function calling chooses between `trackOrder` 
 If the key is missing, the provider times out, quota is exhausted, or the tool call is invalid, a local multinomial Naive Bayes classifier selects the same tools. Configure the key in the service environment, never in source control. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`.
 
 `GET /api/admin/delays` lists the 100 oldest active orders by time in state. Labels distinguish pending payment, restaurant acceptance, preparation over 20 minutes, waiting for a rider, lost signal, pickup wait over 10 minutes and transit over 30 minutes. These are operational indicators. The system cannot infer traffic, kitchen problems or a customer's promised time.
+
+In evaluation mode the service makes one authenticated HTTP request to the admin delay endpoint over loopback on startup. A server-only 15-second token works for that read alone. The check validates the status code, fields and result limit. Only the verdict is exposed in the `X-Ops-Check` header on `/health`. The `X-Release` header identifies the exact Render commit. Check both with `curl -i https://tomato-live-xjp1.onrender.com/health`.
 
 ## Concurrency walkthrough
 
@@ -146,7 +150,7 @@ flowchart LR
   S[Support tools] -->|authorized reads| PG
 ```
 
-**Can two riders take one order?** Workers claim due jobs and orders with `FOR UPDATE SKIP LOCKED`. Each worker calls [dispatch_next](db/003.sql) once per attempt. Selection, expiration, capacity reservation and rescheduling happen in one database transaction, so the worker never holds a row lock across a network round trip. A partial unique index permits only one OPEN or ASSIGNED offer per order. Accept and cancel lock the same order. The winning claim changes the offer, records the rider and removes the job in one transaction. A competing or repeated claim returns 409.
+**Can two riders take one order?** Workers claim due jobs and orders with `FOR UPDATE SKIP LOCKED`. Each worker calls [dispatch_next](db/004.sql) once per attempt. Selection, expiration, capacity reservation and rescheduling happen in one database transaction, so the worker never holds a row lock across a network round trip. A partial unique index permits only one OPEN or ASSIGNED offer per order. Accept and cancel lock the same order. The winning claim changes the offer, records the rider and removes the job in one transaction. A competing or repeated claim returns 409.
 
 **Can a rider exceed capacity?** The worker locks a free rider row. A database trigger increments the reservation count conditionally, with a check constraint enforcing the capacity bound. OPEN offers already consume slots. Accepting never charges twice. Expiry, cancellation and delivery release the slot in the same transaction that closes the offer. A failed transaction rolls everything back.
 
@@ -154,7 +158,7 @@ flowchart LR
 
 **How do location writes scale?** Each rider owns one upserted position row, separate from the capacity lock. At 100 riders and five-second pings, steady load is about 20 writes per second. A GiST point index narrows a bounding box, then exact great-circle distance selects the nearest unlocked eligible rider. An indexed timestamp excludes riders silent for 60 seconds. Under contention a locked rider is skipped. Monitor query plans and vacuum behavior as the city grows.
 
-**How is demand handled?** The usual first pass covers 2 km. With ten due jobs in the same dispatch pool within the configured radius, the first pass expands to that full radius (5 km by default). A miss or timeout also triggers a wider retry. The [integration test](test/dashboard.test.ts) checks this with a rider about 3.56 km from pickup.
+**How is demand handled?** For an isolated order the first search covers 2 km. For a backlog of two to nine nearby jobs in the same pool, the worker compares demand with the remaining slots of online riders within 2 km. When demand exceeds local capacity, or there are at least ten nearby jobs, it immediately searches the full configured radius (5 km by default). Expirations and misses also widen the next pass. The distance order and capacity checks stay in force. [Integration tests](test/dashboard.test.ts) cover both supply pressure and the ten-job threshold.
 
 **How fast is dispatch?** Successful claims include a `Server-Timing` metric named `first-offer`. PostgreSQL measures milliseconds from READY to the first offer, including time waiting for spare capacity. The simulator reports the median and p95 separately from the end-to-end acceptance times, which include HTTP latency and rider polling.
 
@@ -172,7 +176,9 @@ The default [free Render plan](https://render.com/docs/free) sleeps after 15 idl
 | `ENABLE_EVAL` | Off unless explicitly set to `true` |
 | `DISPATCH_WORKERS`, `DISPATCH_RADIUS_M` | 4 async loops, 5000 m maximum |
 | `PG_POOL_SIZE` | 16 plus one listener connection per replica. Blueprint uses 12 plus one. |
-| `RATE_LIMIT_PER_MINUTE` | 600 per authenticated actor or source IP per process, with an additional evaluator policy of 15 seed requests per minute |
+| `RATE_LIMIT_PER_MINUTE` | 600 per authenticated actor or source IP across replicas. Separate policies allow 15 evaluator seeds and 12 dashboard sessions per minute per source IP. |
 | `PORT`, `LOG_LEVEL` | 3000 and info |
 
-Rate limits are process-local. For multiple replicas use a shared gateway limit. Tests run on an isolated real database, advance stored deadlines to make timeout cases deterministic, and exercise HTTP streaming, concurrent claims, idempotency, webhook replays, authorization, cancellation and slot release. The simulator checks every accepted rider ID and tracks concurrent loads. Local mode also checks for stranded jobs and reservations directly in PostgreSQL.
+An atomic PostgreSQL upsert charges each request to a shared fixed window using database time. Expired rows are pruned every minute. This adds one short query per limited request. The unlogged counter table survives API restarts but can reset on a database crash. The service returns 429 and a Retry-After header when the allowance is exhausted.
+
+Tests run on an isolated real database, advance stored deadlines to make timeout cases deterministic, and exercise HTTP streaming, concurrent claims, idempotency, webhook replays, authorization, cancellation and slot release. The simulator checks every accepted rider ID and tracks concurrent loads. Local mode also checks for stranded jobs and reservations directly in PostgreSQL.
