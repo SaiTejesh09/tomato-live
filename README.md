@@ -1,36 +1,46 @@
 # Tomato Live
 
-[Live dashboard](https://tomato-live-xjp1.onrender.com/) · [API docs](https://tomato-live-xjp1.onrender.com/docs) · [Health](https://tomato-live-xjp1.onrender.com/health?db=1)
+**Live demo** · [https://tomato-live-xjp1.onrender.com/](https://tomato-live-xjp1.onrender.com/)
 
-A food delivery backend built with TypeScript, Fastify and PostgreSQL 17. The React dashboard runs a private demo fleet. Choose **New order** to try checkout, dispatch and tracking.
+[API docs](https://tomato-live-xjp1.onrender.com/docs) · [OpenAPI JSON](https://tomato-live-xjp1.onrender.com/docs/json) · [Database health](https://tomato-live-xjp1.onrender.com/health?db=1)
+
+Tomato Live matches ready orders with nearby riders. Customers can follow their food on a map, see the ETA change and ask about delays.
+
+![Demo delivery from The Pizza Bakery to Indiranagar, with Arjun Rao 12 minutes away](docs/delivery.png)
+
+## Try a delivery
+
+Choose **New order**, pick a restaurant and destination, then place the order. Select **Simulate payment**, **Accept as restaurant** and **Mark food ready**.
+
+Let the 30-second countdown expire to watch the offer move to another rider. Accept the next offer and confirm pickup to follow the rider across Bengaluru. To see two deliveries on one route, open **Riders** and pick a rider using both slots.
+
+The demo uses simulated riders and payments. Render Free may take a minute to wake up.
+
+## How it works
+
+The React dashboard talks to a TypeScript backend running on Render. Fastify serves the API, and PostgreSQL 17 on Neon stores orders, rider positions and the dispatch queue.
+
+![Architecture showing how Fastify queues orders, workers reserve riders and the SSE gateway streams updates to customers](docs/architecture.png)
+
+- Retry checkout with the same `Idempotency-Key` to get the original order. The restaurant can accept it once the [webhook](src/payments.ts) verifies payment.
+- Marking an order `READY` queues a [dispatch job](db/004.sql). The worker offers it to the nearest available rider, widening the search from 2 km to 5 km under load. Each offer reserves a slot. [Database constraints](db/001.sql) prevent double assignment and overbooking.
+- Riders ping every five seconds. [Server-sent events](src/tracking.ts) deliver status, location and ETA. [Traffic estimates](src/traffic.ts) use speeds from at least three nearby riders heading the same way. After 60 seconds of silence, tracking hides the location and ETA.
+- Gemini selects a [read-only tool](src/support.ts). The server answers from the order record. A local classifier takes over if Gemini is unavailable.
 
 ## Run locally
 
-Use Node.js 22.14+ and run these commands as a regular user.
+Use Node.js 22.14+ as a regular user.
 
 ```sh
 npm ci
 npm run demo
 ```
 
-Open [localhost:3000](http://localhost:3000). The demo uses a temporary PostgreSQL database. For persistent local data, use `docker compose up --build --wait` instead.
+Open [localhost:3000](http://localhost:3000). The demo database is temporary. Use `docker compose up --build --wait` for persistent data. See [.env.example](.env.example) for settings.
 
-## Test an order
+## Test the backend
 
-1. Create test users through `POST /api/eval/actors`. Use their bearer tokens in [Swagger](https://tomato-live-xjp1.onrender.com/docs).
-2. As the customer, send `POST /api/orders` with an `Idempotency-Key`, a `restaurant_id` and a `total` in minor units.
-3. Send a signed `payment.succeeded` event to `/api/payments/webhook`. [The simulator](scripts/simulate.ts) shows how to sign the raw body.
-4. The restaurant marks the order ACCEPTED, then READY. A worker offers it to the nearest eligible rider. Accept within 30 seconds, then mark it PICKED_UP and DELIVERED.
-
-## Dispatch and tracking
-
-READY queues a durable job. Workers lock orders and riders with `SKIP LOCKED`. A unique index prevents competing offers. Each offer reserves a slot until expiry, cancellation or delivery. High demand expands the initial search from 2 to 5 km.
-
-Riders ping every five seconds. Customers receive SSE updates at `GET /api/orders/:id/track`. ETA uses the rider’s pace and recent speeds from at least three nearby riders heading the same way. After 60 seconds of silence, location and ETA disappear.
-
-Gemini selects a read-only support tool. The API answers from order records and falls back to local intent detection when Gemini is unavailable.
-
-## Tests and deployment
+In [Swagger](https://tomato-live-xjp1.onrender.com/docs), call `POST /api/eval/actors` and paste an actor’s JWT into **Authorize**. See the [simulator](scripts/simulate.ts) for a signed payment example.
 
 ```sh
 npm test
@@ -38,6 +48,6 @@ npm run build
 npm run simulate -- --local
 ```
 
-The simulator runs 200 orders with 100 riders. Set `ORDERS=300` for the larger test.
+The simulator runs 200 orders with 100 moving riders and accelerates delivery. Set `ORDERS=300` for the larger run.
 
-See [.env.example](.env.example) for settings. Use a direct PostgreSQL connection for LISTEN. Keep secrets in the service environment. The public demo uses test payments and synthetic users only. Free hosting can cold-start.
+On Render, [commit 40f881e](https://github.com/SaiTejesh09/tomato-live/commit/40f881e63ebb5e34cb77a5c7a5a7159e8110e8fd) handled **300 simulated orders in 48.9 seconds** with 100 riders, zero duplicate assignments and zero capacity violations. The median wait from `READY` to the first offer was **135 ms**.
